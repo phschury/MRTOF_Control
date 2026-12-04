@@ -6,7 +6,7 @@ The Node.js web app is in `mrtof-web/`. To run the beta on the Raspberry Pi, use
 MRTOF_LIVE=0 npm --prefix mrtof-web start
 ```
 
-The beta listens on `127.0.0.1:8080` by default. For direct LAN access, set `HOST` to the Pi's LAN IP and open that address in the browser. For example, start with `HOST=202.13.199.52 MRTOF_LIVE=0 npm --prefix mrtof-web start` and open `http://202.13.199.52:8080`. For a port 80 systemd service, set `HOST`, `PORT=80`, and `MRTOF_LIVE=0` in the service environment and grant `CAP_NET_BIND_SERVICE` to the service user. Saved web app settings are local to each checkout.
+On the Pi, the beta uses the first assigned wired IPv4 address at startup. Open the URL printed at startup. If the wired interface has no IPv4 address, the app uses `127.0.0.1`. Set `HOST` to override the selected address. For a port 80 systemd service, set `PORT=80` and `MRTOF_LIVE=0` in the service environment, order the service after `network-online.target`, and grant `CAP_NET_BIND_SERVICE` to the service user. Restart the service if the Pi's wired IP changes. Saved web app settings are local to each checkout.
 
 ## Local development materials
 

@@ -5,13 +5,22 @@ import net from 'node:net';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createApp} from '../server.js';
+import {createApp,defaultBindHost} from '../server.js';
 import {compile,exchange} from '../protocol.js';
 import {calculate} from '../public/calculator.js';
 import {previewBN2VetoRegisters} from '../bn2-veto.js';
 const seed=JSON.parse(await readFile(new URL('../public/seed.json',import.meta.url)));
 const listen=s=>new Promise(r=>s.listen(0,'127.0.0.1',()=>r(s.address().port)));
 const close=s=>new Promise(r=>s.close(r));
+test('Linux defaults to the wired IPv4 address and falls back to loopback',()=>{
+ const wifi={address:'192.0.2.20',family:'IPv4',internal:false};
+ const wired={address:'192.0.2.10',family:'IPv4',internal:false};
+ const wiredV6={address:'fe80::1',family:'IPv6',internal:false};
+ assert.equal(defaultBindHost({wlan0:[wifi],eth0:[wiredV6,wired]},'linux'),wired.address);
+ assert.equal(defaultBindHost({enx1234abcd:[wired]},'linux'),wired.address);
+ assert.equal(defaultBindHost({wlan0:[wifi],eth0:[wiredV6]},'linux'),'127.0.0.1');
+ assert.equal(defaultBindHost({en0:[wired]},'darwin'),'127.0.0.1');
+});
 test('HTTP accepts the configured LAN Host and rejects unrelated hosts',async()=>{
  const server=createApp({host:'192.0.2.10'});
  const port=await listen(server);

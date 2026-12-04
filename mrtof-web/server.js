@@ -7,6 +7,7 @@ import {durationsFromTicks} from './public/durations.js';
 import {chartFromReadback} from './public/readback.js';
 import {previewBN2VetoRegisters} from './bn2-veto.js';
 import {randomUUID} from 'node:crypto';
+import {networkInterfaces} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {addresses,hex,config,compile,exchange} from './protocol.js';
 const deviceFields=['ip','port','mrtofHvIP','mrtofHvPort','dacIP','dacPort','steererIP','steererPort','mcsIP','mcsPort'];
@@ -308,8 +309,19 @@ export function createApp({live=false,logTemperatures=false,transport=exchange,s
  }
  return server;
 }
+export function defaultBindHost(interfaces=networkInterfaces(),platform=process.platform){
+ if(platform==='linux'){
+  for(const [name,addresses] of Object.entries(interfaces)){
+   if(!/^(eth\d+|en[a-z0-9]+)$/.test(name))continue;
+   const address=addresses.find(entry=>entry.family==='IPv4'&&!entry.internal);
+   if(address)return address.address;
+  }
+ }
+ return '127.0.0.1';
+}
+
 if(process.argv[1]===fileURLToPath(import.meta.url)){
- const host=process.env.HOST?.trim()||'127.0.0.1';
+ const host=process.env.HOST?.trim()||defaultBindHost();
  const port=Number(process.env.PORT||8080);
  if(!Number.isInteger(port)||port<1||port>65535){console.error('PORT must be an integer from 1 to 65535.');process.exit(1);}
  const live=process.env.MRTOF_LIVE!=='0';

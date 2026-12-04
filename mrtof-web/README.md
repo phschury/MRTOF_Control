@@ -11,7 +11,7 @@ cd /Users/phschury/Documents/Codex/MRTOF-Timing-Controller/mrtof-web
 npm start
 ```
 
-Open http://127.0.0.1:8080. The server starts in **LIVE HARDWARE** mode. It contacts the FPGA only when you explicitly request a device action. To change the web port use `PORT=8081 npm start`. Stop with Ctrl-C.
+Open the URL printed at startup. On Linux the server uses the first assigned wired IPv4 address, with `127.0.0.1` as a fallback. On other platforms it defaults to `127.0.0.1`. Use `HOST` to override the address or `PORT` to override port 8080. The server starts in **LIVE HARDWARE** mode unless you select simulation below. It contacts the FPGA only when you explicitly request a device action. Stop with Ctrl-C.
 
 To use in-memory registers in **SIMULATION** mode, stop and restart with:
 
