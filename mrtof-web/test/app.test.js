@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {get} from 'node:http';
 import net from 'node:net';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -11,6 +12,22 @@ import {previewBN2VetoRegisters} from '../bn2-veto.js';
 const seed=JSON.parse(await readFile(new URL('../public/seed.json',import.meta.url)));
 const listen=s=>new Promise(r=>s.listen(0,'127.0.0.1',()=>r(s.address().port)));
 const close=s=>new Promise(r=>s.close(r));
+test('HTTP accepts the configured LAN Host and rejects unrelated hosts',async()=>{
+ const server=createApp({host:'192.0.2.10'});
+ const port=await listen(server);
+ const statusFor=host=>new Promise((resolve,reject)=>{
+  get({hostname:'127.0.0.1',port,path:'/api/session',headers:{Host:host}},response=>{
+   response.resume();
+   resolve(response.statusCode);
+  }).on('error',reject);
+ });
+ try{
+  assert.equal(await statusFor('192.0.2.10'),200);
+  assert.equal(await statusFor(`192.0.2.10:${port}`),200);
+  assert.equal(await statusFor(`127.0.0.1:${port}`),200);
+  assert.equal(await statusFor('unrelated.example'),403);
+ }finally{await close(server);}
+});
 const referenceTicks=seed.one_shot_ticks.slice();
 referenceTicks.splice(50,2,10472054,10476054);
 test('calculator matches legacy reference with BN2 in slots 50 and 51',()=>{

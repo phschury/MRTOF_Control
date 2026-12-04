@@ -31,7 +31,9 @@ function migrateParameters(input){
  };
 }
 
-export function createApp({live=false,logTemperatures=false,transport=exchange,settingsFile=new URL('./settings.json',import.meta.url)}={}) {
+export function createApp({live=false,logTemperatures=false,transport=exchange,settingsFile=new URL('./settings.json',import.meta.url),host='127.0.0.1'}={}) {
+ const urlHost=host.includes(':') ? `[${host}]` : host;
+ const allowedHosts=new Set(['127.0.0.1','localhost',urlHost.toLowerCase()]);
  const seed=JSON.parse(readFileSync(new URL('./public/seed.json',import.meta.url)));
  let settings=existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile)) : {};
  for(const field of ['parameters','simulationParameters','lastSentParameters','lastSimulatedParameters']){
@@ -124,7 +126,8 @@ export function createApp({live=false,logTemperatures=false,transport=exchange,s
  const server=http.createServer(async(req,res)=>{
   const reply=(status,data)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
   try {
-   if(!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host||''))return reply(403,{error:'Localhost Host required'});
+   const requestHost=(req.headers.host||'').toLowerCase().replace(/:\d+$/,'');
+   if(!allowedHosts.has(requestHost))return reply(403,{error:'Host header does not match the configured server'});
    if(req.method==='GET') {
     if(req.url==='/api/parameters')return reply(200,preview(parameters));
     if(req.url==='/api/parameters?restore=1'){
@@ -306,18 +309,20 @@ export function createApp({live=false,logTemperatures=false,transport=exchange,s
  return server;
 }
 if(process.argv[1]===fileURLToPath(import.meta.url)){
+ const host=process.env.HOST?.trim()||'127.0.0.1';
  const port=Number(process.env.PORT||8080);
  if(!Number.isInteger(port)||port<1||port>65535){console.error('PORT must be an integer from 1 to 65535.');process.exit(1);}
  const live=process.env.MRTOF_LIVE!=='0';
- const server=createApp({live,logTemperatures:true});
+ const server=createApp({live,logTemperatures:true,host});
  server.on('error',error=>{
   console.error(error.code==='EADDRINUSE'
-   ? `Port ${port} is already in use. If MRTOF is already running, open http://127.0.0.1:${port}. Otherwise stop the other server or use PORT=${port===65535?8081:port+1} npm start.`
+   ? `Port ${port} is already in use on ${host}. Stop the other server or use PORT=${port===65535?8081:port+1} npm start.`
    : `Unable to start MRTOF: ${error.message}`);
   process.exitCode=1;
  });
- server.listen(port,'127.0.0.1',()=>{
-  console.log(`MRTOF http://127.0.0.1:${server.address().port} — ${live?'LIVE':'SIMULATION'}`);
+ server.listen(port,host,()=>{
+  const urlHost=host.includes(':') ? `[${host}]` : host;
+  console.log(`MRTOF http://${urlHost}:${server.address().port} — ${live?'LIVE':'SIMULATION'}`);
   console.log('Use `MRTOF_LIVE=0 npm start` to run in simulation mode.');
  });
 }
