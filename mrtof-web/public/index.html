@@ -1,0 +1,307 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MRTOF Control System</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/mrtof-voltages.css"></head><body><main><h1>MRTOF Control System</h1>
+<nav class="system-tabs" aria-label="Control pages">
+  <a href="#preferences">Preferences</a>
+  <a href="#trap-voltages">Trap Voltages</a>
+  <a href="#mrtof-voltages">MRTOF Voltages</a>
+  <a href="#data-acquisition">Data Acquisition</a>
+  <a href="#timing-controls" aria-current="page">Timing Controls</a>
+</nav>
+<section class="system-page" data-page="preferences" aria-labelledby="preferences-heading" hidden>
+  <h2 id="preferences-heading">Device Connections</h2>
+  <form id="devicePreferences">
+    <table class="device-fields">
+      <thead>
+        <tr><th scope="col">Device</th><th scope="col">IP</th><th scope="col">Port</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">FPGA</th>
+          <td><input id="ip" aria-label="FPGA IP" spellcheck="false" placeholder="192.168.1.10"></td>
+          <td><input id="port" aria-label="FPGA port" inputmode="numeric" value="4001"></td>
+        </tr>
+        <tr>
+          <th scope="row">MRTOF HV</th>
+          <td><input id="mrtofHvIP" aria-label="MRTOF HV IP" spellcheck="false"></td>
+          <td><input id="mrtofHvPort" aria-label="MRTOF HV TCP port" inputmode="numeric" placeholder="5001"></td>
+        </tr>
+        <tr>
+          <th scope="row">16-ch DAC</th>
+          <td><input id="dacIP" aria-label="16-ch DAC IP" spellcheck="false"></td>
+          <td><input id="dacPort" aria-label="16-ch DAC port" inputmode="numeric"></td>
+        </tr>
+        <tr>
+          <th scope="row">Steerer</th>
+          <td><input id="steererIP" aria-label="Steerer IP" spellcheck="false"></td>
+          <td><input id="steererPort" aria-label="Steerer port" inputmode="numeric"></td>
+        </tr>
+        <tr>
+          <th scope="row">MCS</th>
+          <td><input id="mcsIP" aria-label="MCS IP" spellcheck="false"></td>
+          <td><input id="mcsPort" aria-label="MCS port" inputmode="numeric"></td>
+        </tr>
+      </tbody>
+    </table>
+    <p><button type="submit" disabled>Save Device Preferences</button></p>
+    <p id="preferencesStatus" role="status">Settings are saved on the server.</p>
+  </form>
+</section>
+<section class="system-page" data-page="trap-voltages" hidden>
+  <h2>Trap Voltages</h2>
+  <p>Trap voltage controls are pending.</p>
+</section>
+<section class="system-page" data-page="mrtof-voltages" hidden>
+  <div class="hv-toolbar">
+    <div><h2>MRTOF Voltages</h2><p id="hvReadStatus" role="status"></p></div>
+    <div class="hv-actions">
+      <button type="button" disabled>Load</button>
+      <button type="button" disabled>Save</button>
+      <button type="button" id="hvOpenSetup" aria-haspopup="dialog">Setup</button>
+    </div>
+  </div>
+  <div class="hv-adjustments" id="hvAdjustments"></div>
+  <div class="hv-card hv-scroll" tabindex="0" role="region" aria-label="Electrode voltages">
+    <div class="hv-electrode-panel">
+      <img src="/mrtof-electrodes.png" alt="Injection mirror, drift tube, and ejection mirror with guides to their voltage fields" width="1181" height="1403">
+      <div id="hvElectrodes"></div>
+      <section class="hv-card hv-extras" aria-labelledby="hvExtrasTitle">
+        <h3 id="hvExtrasTitle">Manually logged values</h3>
+        <div id="hvExtraFields"></div>
+      </section>
+    </div>
+  </div>
+  <section class="hv-card hv-temperature-history" aria-labelledby="hvTemperatureTitle">
+    <h3 id="hvTemperatureTitle">Temperature History</h3>
+    <p id="hvTemperatureStatus" role="status"></p>
+    <div id="hvTemperatureChart" aria-label="KEK crate temperature history"></div>
+  </section>
+  <dialog id="hvSetup" aria-labelledby="hvSetupTitle">
+    <div class="hv-toolbar">
+      <h2 id="hvSetupTitle">MRTOF Voltage Setup</h2>
+      <form method="dialog"><button type="submit" autofocus>Close</button></form>
+    </div>
+    <div class="hv-setup-content">
+      <p id="hvCalibrationStatus" role="status">Showing reference calibration values.</p>
+      <div class="hv-scroll">
+        <div class="hv-faceplate" role="group" aria-label="HV channel calibration">
+          <img src="/mrtof-hv-panel.png" alt="" width="474" height="1588">
+          <div class="hv-faceplate-row hv-faceplate-head" aria-hidden="true">
+            <span>gain</span><span>offset (mV)</span>
+          </div>
+          <div id="hvChannelRows"></div>
+          <span class="hv-faceplate-hv-positive">HV Input(+)</span>
+          <span class="hv-faceplate-hv-negative">HV Input(-)</span>
+        </div>
+      </div>
+    </div>
+  </dialog>
+</section>
+<section class="system-page" data-page="data-acquisition" hidden>
+  <h2>Data Acquisition</h2>
+  <p class="daq-mode">Setup preview · MCS and FPGA commands are unavailable from this tab.</p>
+  <p id="daqStatus" role="status">Loading NUBASE2020…</p>
+  <form id="daqSetup">
+    <div class="daq-grid" id="daqPanels"></div>
+    <div class="daq-actions">
+      <div class="daq-exec">
+        <strong id="acquisitionExecStatus" aria-live="polite">Exec Off</strong>
+        <label class="daq-exec-switch">
+          <span aria-hidden="true">Test</span>
+          <input id="acquisitionExec" type="checkbox" role="switch" aria-label="Run mode" aria-describedby="acquisitionExecStatus">
+          <span aria-hidden="true">Run</span>
+        </label>
+        <small id="acquisitionRunStatus" hidden>Live acquisition is unavailable.</small>
+      </div>
+      <button id="startAcquisition" type="button" aria-haspopup="dialog" disabled>Start Acquisition</button>
+    </div>
+  </form>
+  <dialog id="acquisitionTimingDialog" aria-labelledby="acquisitionTimingTitle">
+    <header class="acquisition-timing-header">
+      <div>
+        <h2 id="acquisitionTimingTitle">Timing Controls</h2>
+        <p>Exec Off · Acquisition timing preview</p>
+      </div>
+      <form method="dialog"><button type="submit" autofocus>Close</button></form>
+    </header>
+    <p id="acquisitionTimingStatus" role="status"></p>
+    <div class="acquisition-timing-summary" id="acquisitionTimingSummary"></div>
+    <div id="acquisitionTimingChart" class="chart-panel"></div>
+    <details><summary>Calculated timing edges (µs)</summary><div id="acquisitionTimingEdges"></div></details>
+  </dialog>
+</section>
+<section class="system-page" data-page="timing-controls" aria-label="Timing Controls">
+<div class="panel chart-panel">
+  <h2 id="chartTitle">Timing Signal (User Defined)</h2>
+  <ul class="chart-legend" aria-label="Timing phase legend">
+    <li><span class="phase-accumulate" aria-hidden="true"></span>Accumulate</li>
+    <li><span class="phase-cool" aria-hidden="true"></span>Cool</li>
+    <li><span class="phase-transfer" aria-hidden="true"></span>Transfer</li>
+  </ul>
+  <div id="chart"></div>
+  <p id="chartNote" class="note">Preview uses the original package's output masks and XOR polarity. These masks are not written to the FPGA.</p>
+</div>
+<section class="panel timing-status" aria-label="Timing status">
+  <strong id="mode">Starting…</strong>
+  <p id="status" role="status">No device state read.</p>
+</section>
+<div class="flex-row">
+<section class="duration-panel-scroll" aria-labelledby="duration-heading" tabindex="0">
+<div class="panel">
+  <header class="duration-header">
+    <div>
+      <h2 id="duration-heading">Duration Parameter Panel</h2>
+      <p>Times in µs. FPGA clock: 200 MHz.</p>
+    </div>
+    <div class="file-actions">
+      <button id="readServer" type="button" title="Load parameters stored in this Node.js server; no device access.">Load File</button>
+      <button id="saveToFile" type="button" title="Save current parameters in the app's settings.json.">Save File</button>
+    </div>
+  </header>
+  <form id="durations">
+            <div class="panel-row">
+              <div class="param"><label for="M_Period">Cycle length</label><br><input inputmode="decimal" id="M_Period" name="M_Period" value="" title="M_Period"></div>
+              <div class="param"><label for="toffset" title="Shifts all pulse edges relative to the start of the FPGA cycle, in µs. A positive value moves the pulses later while preserving their widths and relative spacing.">toffset</label><br><input inputmode="decimal" id="toffset"       name="toffset"       value="" title="toffset"></div>
+              <div class="param"><label for="FT1eje2FT2eje" title="Time in µs from the start of the first flat-trap ejection pulse (TAG1) to the start of the second (TAG2). Increasing it moves TAG2 later in the cycle.">1<sup>st</sup> subcycle length</label><br><input inputmode="decimal" id="FT1eje2FT2eje" name="FT1eje2FT2eje" value="" title="FT1eje2FT2eje"></div>
+            </div>
+
+            <table class="trap-timings" aria-label="Trap durations">
+              <thead>
+                <tr>
+                  <td></td>
+                  <th id="trap-phase-acc" scope="col">Accumulate</th>
+                  <th id="trap-phase-cool" scope="col">Cool</th>
+                  <th id="trap-phase-eject" scope="col" title="Transfer duration for LPT, not used by FT">Transfer</th>
+                  <th id="trap-phase-thru" scope="col" title="Normally an extension of Accumulation">Thru</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th id="trap-row-1" scope="row" title="rQT">Analyte LPT</th>
+                  <td><input inputmode="decimal" id="rQTacc" name="rQTacc" aria-labelledby="trap-row-1 trap-phase-acc" title="rQTacc"></td>
+                  <td><input inputmode="decimal" id="rQTcool" name="rQTcool" aria-labelledby="trap-row-1 trap-phase-cool" title="rQTcool"></td>
+                  <td><input inputmode="decimal" id="rQTeje" name="rQTeje" aria-labelledby="trap-row-1 trap-phase-eject" title="rQTeje"></td>
+                  <td><input inputmode="decimal" id="rQTthru" name="rQTthru" aria-labelledby="trap-row-1 trap-phase-thru" title="rQTthru"></td>
+                </tr>
+                <tr>
+                  <th id="trap-row-2" scope="row" title="fQT">Reference LPT</th>
+                  <td><input inputmode="decimal" id="fQTacc" name="fQTacc" aria-labelledby="trap-row-2 trap-phase-acc" title="fQTacc"></td>
+                  <td><input inputmode="decimal" id="fQTcool" name="fQTcool" aria-labelledby="trap-row-2 trap-phase-cool" title="fQTcool"></td>
+                  <td><input inputmode="decimal" id="fQTeje" name="fQTeje" aria-labelledby="trap-row-2 trap-phase-eject" title="fQTeje"></td>
+                  <td><input inputmode="decimal" id="fQTthru" name="fQTthru" aria-labelledby="trap-row-2 trap-phase-thru" title="fQTthru"></td>
+                </tr>
+                <tr>
+                  <th id="trap-row-3" scope="row" title="FT TAG1">Flat Trap (analyte)</th>
+                  <td><input inputmode="decimal" id="FTacc1" name="FTacc1" aria-labelledby="trap-row-3 trap-phase-acc" title="FTacc1"></td>
+                  <td><input inputmode="decimal" id="FTcool1" name="FTcool1" aria-labelledby="trap-row-3 trap-phase-cool" title="FTcool1"></td>
+                  <td></td>
+                  <td><input inputmode="decimal" id="FTthru1" name="FTthru1" aria-labelledby="trap-row-3 trap-phase-thru" title="FTthru1"></td>
+                </tr>
+                <tr>
+                  <th id="trap-row-4" scope="row" title="FT TAG2">Flat Trap (reference)</th>
+                  <td><input inputmode="decimal" id="FTacc2" name="FTacc2" aria-labelledby="trap-row-4 trap-phase-acc" title="FTacc2"></td>
+                  <td><input inputmode="decimal" id="FTcool2" name="FTcool2" aria-labelledby="trap-row-4 trap-phase-cool" title="FTcool2"></td>
+                  <td></td>
+                  <td><input inputmode="decimal" id="FTthru2" name="FTthru2" aria-labelledby="trap-row-4 trap-phase-thru" title="FTthru2"></td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div class="panel-row">
+              <div class="param"><label for="rf2acc" title="Time for the FT RF to ramp up and settle before the FT enters accumulation mode.">FT RF Settle Time</label><br><input inputmode="decimal" id="rf2acc"        name="rf2acc"        value="" title="rf2acc"></div>
+              <div class="param"><label for="QTc2FTa" title="Time for the FT voltages to settle in accumulation mode before ions are transferred from the linear Paul trap.">FT Acc. Settle Time</label><br><input inputmode="decimal" id="QTc2FTa"       name="QTc2FTa"       value="" title="QTc2FTa"></div>
+              <div class="param"><label for="FTejeLead" title="Time in µs from the start of the flat-trap ejection high-voltage pulse to the end of the FT Cool phase. A positive value fires the pulse while the flat trap is still in Cool mode.">FT Ejection Lead</label><br><input inputmode="decimal" id="FTejeLead"     name="FTejeLead"     value="" title="FTeje2dmp"></div>
+              <div class="param"><label for="FTejeW"       >FT Eject Pulse Width</label><br><input inputmode="decimal" id="FTejeW"        name="FTejeW"        value="" title="FTejeW"></div>
+            </div>
+
+            <div class="rf-timing-row">
+              <div class="param"><label for="shuntingDelay">Shunting delay (µs)</label><input inputmode="decimal" id="shuntingDelay" name="shuntingDelay" value="" title="shuntingDelay"></div>
+              <div class="param"><label for="FTrfclk"      >FT Freq. (MHz)</label><input inputmode="decimal" id="FTrfclk"       name="FTrfclk"       value="" title="FTrfclk"></div>
+              <div class="param"><label for="shuntingCycles">RF cycles</label><input type="number" id="shuntingCycles" readonly></div>
+              <label class="rf-alignment" title="Fit each FT RF burst to whole RF cycles before shunting. Ejection times are quantized to the 5 ns FPGA clock."><input id="alignRF" name="alignRF" type="checkbox"> Align FT RF bursts</label>
+            </div>
+
+            <div class="tag-timings">
+              <table>
+                <caption id="tag1-caption">TAG1</caption>
+                <thead>
+                  <tr><td></td><th id="tag1-time" scope="col" title="Delay from flat-trap ejection to pulse start.">Time</th><th id="tag1-width" scope="col" title="Pulse duration.">Width</th></tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th id="tag1-pdt" scope="row" title="Pulsed drift tube">PDT</th>
+                    <td><input inputmode="decimal" id="FT1eje2DT" name="FT1eje2DT" title="FT1eje2DT" aria-labelledby="tag1-caption tag1-pdt tag1-time"></td>
+                    <td><input inputmode="decimal" id="FT1DTW" name="FT1DTW" title="FT1DTW" aria-labelledby="tag1-caption tag1-pdt tag1-width"></td>
+                  </tr>
+                  <tr>
+                    <th id="tag1-inj" scope="row" title="MRTOF injection opening">Inj. Open</th>
+                    <td><input inputmode="decimal" id="FT1eje2MTinj" name="FT1eje2MTinj" title="FT1eje2MTinj" aria-labelledby="tag1-caption tag1-inj tag1-time"></td>
+                    <td><input inputmode="decimal" id="MTinjW" name="MTinjW" title="MTinjW" aria-labelledby="tag1-caption tag1-inj tag1-width"></td>
+                  </tr>
+                  <tr>
+                    <th id="tag1-ej" scope="row" title="MRTOF ejection opening">Ej. Open</th>
+                    <td><input inputmode="decimal" id="FT1eje2MTeje" name="FT1eje2MTeje" title="FT1eje2MTeje" aria-labelledby="tag1-caption tag1-ej tag1-time"></td>
+                    <td><input inputmode="decimal" id="MTejeW" name="MTejeW" title="MTejeW" aria-labelledby="tag1-caption tag1-ej tag1-width"></td>
+                  </tr>
+                  <tr>
+                    <th id="tag1-bn" scope="row" title="BN pulse">BN Pulse</th>
+                    <td><input inputmode="decimal" id="BNon" name="BNon" title="BNon" aria-labelledby="tag1-caption tag1-bn tag1-time"></td>
+                    <td><input inputmode="decimal" id="BNwidth" name="BNwidth" title="BNwidth" aria-labelledby="tag1-caption tag1-bn tag1-width"></td>
+                  </tr>
+                </tbody>
+              </table>
+              <table>
+                <caption id="tag2-caption">TAG2</caption>
+                <thead>
+                  <tr><td></td><th id="tag2-time" scope="col" title="Delay from flat-trap ejection to pulse start.">Time</th><th id="tag2-width" scope="col" title="Pulse duration.">Width</th></tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th id="tag2-pdt" scope="row" title="Pulsed drift tube">PDT</th>
+                    <td><input inputmode="decimal" id="FT2eje2DT2" name="FT2eje2DT2" title="FT2eje2DT2" aria-labelledby="tag2-caption tag2-pdt tag2-time"></td>
+                    <td><input inputmode="decimal" id="FT2DTW" name="FT2DTW" title="FT2DTW" aria-labelledby="tag2-caption tag2-pdt tag2-width"></td>
+                  </tr>
+                  <tr>
+                    <th id="tag2-inj" scope="row" title="MRTOF injection opening">Inj. Open</th>
+                    <td><input inputmode="decimal" id="FT2eje2MTinj" name="FT2eje2MTinj" title="FT2eje2MTinj" aria-labelledby="tag2-caption tag2-inj tag2-time"></td>
+                    <td><input inputmode="decimal" id="MTinjW2" name="MTinjW2" title="MTinjW2" aria-labelledby="tag2-caption tag2-inj tag2-width"></td>
+                  </tr>
+                  <tr>
+                    <th id="tag2-ej" scope="row" title="MRTOF ejection opening">Ej. Open</th>
+                    <td><input inputmode="decimal" id="FT2eje2MTeje" name="FT2eje2MTeje" title="FT2eje2MTeje" aria-labelledby="tag2-caption tag2-ej tag2-time"></td>
+                    <td><input inputmode="decimal" id="MTejeW2" name="MTejeW2" title="MTejeW2" aria-labelledby="tag2-caption tag2-ej tag2-width"></td>
+                  </tr>
+                  <tr>
+                    <th id="tag2-bn" scope="row" title="BN pulse">BN Pulse</th>
+                    <td><input inputmode="decimal" id="BNon2" name="BNon2" title="BNon2" aria-labelledby="tag2-caption tag2-bn tag2-time"></td>
+                    <td><input inputmode="decimal" id="BNwidth2" name="BNwidth2" title="BNwidth2" aria-labelledby="tag2-caption tag2-bn tag2-width"></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="panel-row">
+              <div class="param"><label for="vetoR" title="Time before each FT ejection starts. Leave both veto margins blank to disable veto timing.">Veto Lead (µs)</label><br><input inputmode="decimal" id="vetoR" name="vetoR"></div>
+              <div class="param"><label for="vetoT" title="Time after each FT ejection ends. Leave both veto margins blank to disable veto timing.">Veto Tail (µs)</label><br><input inputmode="decimal" id="vetoT" name="vetoT"></div>
+            </div>
+
+            <div class="panel-row mass-filter-row">
+              <div class="param"><label for="x1">x1</label><br><input inputmode="decimal" id="x1" name="x1" title="x1" disabled></div>
+              <div class="param"><label for="extra">extra</label><br><input inputmode="decimal" id="extra" name="extra" title="extra" disabled></div>
+              <button id="configureMF" type="button" aria-haspopup="dialog">Configure MF</button>
+            </div>
+  </form>
+  <dialog id="massFilterDialog" aria-labelledby="massFilterTitle">
+    <h2 id="massFilterTitle">Mass Filter Timing</h2>
+    <p>Configuration for the 128 Mass Filter pulses will appear here.</p>
+    <form method="dialog">
+      <button type="submit" autofocus>Close</button>
+    </form>
+  </dialog>
+  <div class="timing-actions">
+    <button id="readFPGAButton" type="button" title="Read device registers only when this button is clicked.">Read FPGA</button>
+    <button id="testTiming" type="button" title="Calculate and validate timings on the Node.js server, preview them in the Timing Signals panel, and enable Write to FPGA.">Test Timing</button>
+    <button id="writeFPGAButton" type="button" title="After Test Timing succeeds, stage the validated timings on the FPGA and save their parameters for the next server startup." disabled>Write to FPGA</button>
+    <button id="activate" type="button" title="Apply the staged timings after an explicit matching Read." disabled>Activate (Z00)</button>
+  </div>
+</div>
+</section><section class="panel"><h2>Calc Timing Panel (µs)</h2><div id="calcTimings"></div></section><section class="panel"><h2>FPGA Timing Panel (µs)</h2><p id="readStatus" role="status" aria-live="polite">No device read attempted.</p><pre id="readError" role="alert" hidden></pre><div id="fpgaTimings">Not read. Click Read FPGA.</div></section></div>
+<details class="panel"><summary>Notes and device readback</summary><p>This ports the basic Python calculator, including its limitations: BN2 uses timing slots 50 and 51. The device’s BN output mask must select bit 24 for the second pulse. Align FT RF bursts applies LabVIEW RF alignment to both TAGs. Veto Lead and Tail set the windows around both FT ejections in slots 52–55. Leave both blank to clear those slots on the next write. FPGA output routing and polarity are set on the device. MF and phase modes are unavailable. FTthru1/2, x1 and extra are unused. Writes cover base timing registers only; Z00 may also apply existing extended banks. Readback describes staged memory, not active output state.</p><pre id="log"></pre></details></section></main><script src="/vendor/plotly/plotly-basic.min.js" defer></script><script type="module" src="/app.js"></script><script type="module" src="/acquisition-panel.js"></script><script type="module" src="/mrtof-voltages.js"></script></body></html>

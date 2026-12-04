@@ -1,0 +1,457 @@
+import {basicTimingSlots,vetoTimingSlots} from './calculator.js';
+import {durationsFromTicks} from './durations.js';
+import {chartFromReadback} from './readback.js';
+import {plotTiming} from './timing-plot.js';
+const $=id=>document.getElementById(id);
+const pages=[...document.querySelectorAll('[data-page]')];
+const tabs=[...document.querySelectorAll('.system-tabs a')];
+
+function showPage(){
+ const requested=location.hash.slice(1);
+ const page=pages.find(section=>section.dataset.page===requested)??pages.at(-1);
+ const timingWasHidden=page.dataset.page==='timing-controls'&&page.hidden;
+ for(const section of pages)section.hidden=section!==page;
+ for(const tab of tabs){
+  if(tab.hash==='#'+page.dataset.page)tab.setAttribute('aria-current','page');
+  else tab.removeAttribute('aria-current');
+ }
+ if(timingWasHidden)window.dispatchEvent(new Event('resize'));
+}
+window.addEventListener('hashchange',showPage);
+showPage();
+
+$('configureMF').addEventListener('click',()=> $('massFilterDialog').showModal());
+
+const connectionFields={
+ ip:'mrtof.deviceIP',
+ port:'mrtof.fpgaPort',
+ mrtofHvIP:'mrtof.mrtofHvIP',
+ mrtofHvPort:'mrtof.mrtofHvPort',
+ dacIP:'mrtof.dacIP',
+ dacPort:'mrtof.dacPort',
+ steererIP:'mrtof.steererIP',
+ steererPort:'mrtof.steererPort',
+ mcsIP:'mrtof.mcsIP',
+ mcsPort:'mrtof.mcsPort',
+};
+const preferencesForm=$('devicePreferences');
+const preferencesStatus=$('preferencesStatus');
+const savePreferencesButton=preferencesForm.querySelector('button[type="submit"]');
+const preferenceIDs=Object.keys(connectionFields);
+const preferenceValues=()=>Object.fromEntries(preferenceIDs.map(id=>[id,$(id).value.trim()]));
+function showDevicePreferences(values){
+ for(const id of preferenceIDs)$(id).value=values[id];
+}
+
+async function saveDevicePreferences(importBrowserSettings=false){
+ savePreferencesButton.disabled=true;
+ const submitted=preferenceValues();
+ try{
+  const {devicePreferences}=await request('device-preferences',{devicePreferences:submitted,importBrowserSettings});
+  if(preferenceIDs.every(id=>$(id).value.trim()===submitted[id]))showDevicePreferences(devicePreferences);
+  preferencesStatus.textContent='Device preferences saved on the server.';
+ }catch(error){
+  preferencesStatus.textContent='Could not save device preferences. '+error.message;
+ }finally{
+  savePreferencesButton.disabled=false;
+ }
+}
+preferencesForm.addEventListener('submit',event=>{
+ event.preventDefault();
+ if(!savePreferencesButton.disabled)void saveDevicePreferences();
+});
+
+const session=await(await fetch('/api/session')).json();
+if(session.devicePreferences){
+ showDevicePreferences(session.devicePreferences);
+ preferencesStatus.textContent='Device preferences loaded from the server.';
+}else{
+ let foundBrowserSettings=false;
+ try{
+  for(const [id,key] of Object.entries(connectionFields)){
+   const saved=localStorage.getItem(key);
+   if(saved!==null){
+    $(id).value=saved;
+    foundBrowserSettings=true;
+   }
+  }
+ }catch{ /* Browser storage may be disabled. */ }
+ if(foundBrowserSettings)await saveDevicePreferences(true);
+}
+savePreferencesButton.disabled=false;
+$('mode').textContent=session.mode;
+const readbackStorageKey='mrtof.lastReadback';
+
+let current=null,writeReady=false,stageID=null,stagedSnapshot=null,busy=false;
+let durationRevision=0;
+const buttons=['readServer','saveToFile','testTiming','readFPGAButton','writeFPGAButton','activate'];
+const target=()=>({ip:$('ip').value.trim(),port:Number($('port').value)});
+const snapshot=()=>JSON.stringify({...target(),parameters:parameters()});
+let loadedShunting=null;
+let legacyMa;
+let savedRfWait;
+const rfWait=$('rf2acc');
+const alignRF=$('alignRF');
+const durationInputs=[...$('durations').elements].filter(input=>input.name&&input!==alignRF);
+const editableInputs=[$('ip'),$('port'),...durationInputs];
+
+function stepAtDigit(value,index,step,isAddress){
+ const pattern=isAddress?/[0-9]+/g:/[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)/g;
+ const part=Array.from(value.matchAll(pattern)).find(match=>index>=match.index&&index<match.index+match[0].length);
+ if(!part)return {value,shift:0};
+ const [original]=part;
+ const end=part.index+original.length;
+ const places=BigInt(value.slice(index+1,end).replace(/\D/g,'').length);
+ const decimal=original.indexOf('.');
+ const fraction=decimal<0?0:original.length-decimal-1;
+ const digits=original.replace('.','');
+ const result=BigInt(digits)+BigInt(step)*10n**places;
+ if(isAddress&&result<0n)return {value,shift:0};
+ const sign=result<0n?'-':original.startsWith('+')?'+':'';
+ const width=Math.max(fraction+1,digits.replace(/^[+-]/,'').length);
+ const magnitude=(result<0n?-result:result).toString().padStart(width,'0');
+ const point=magnitude.length-fraction;
+ const replacement=sign+(decimal<0?magnitude:magnitude.slice(0,point)+'.'+magnitude.slice(point));
+ return {value:value.slice(0,part.index)+replacement+value.slice(end),shift:replacement.length-original.length};
+}
+
+function editDigit(event){
+ if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||event.isComposing)return;
+ const {key,currentTarget:input}=event;
+ if(key!=='ArrowUp'&&key!=='ArrowDown')return;
+ const value=input.value;
+ const position=input.selectionStart;
+ const index=value.slice(0,position).search(/[0-9][^0-9]*$/);
+ event.preventDefault();
+ const step=key==='ArrowUp'?1:-1;
+ if(index<0&&value!=='')return;
+ if(value===''){
+  input.value=input.id==='ip'&&step<0?'9':String(step);
+  input.setSelectionRange(input.value.length,input.value.length);
+ }else{
+  const updated=stepAtDigit(value,index,step,input.id==='ip');
+  if(updated.value===value)return;
+  input.value=updated.value;
+  input.setSelectionRange(position+updated.shift,position+updated.shift);
+ }
+ input.dispatchEvent(new Event('input',{bubbles:true}));
+}
+for(const input of editableInputs){
+ input.addEventListener('keydown',editDigit);
+ input.addEventListener('input',()=>input.classList.add('pending-write'));
+}
+
+function numericValue(input){
+ const value=input.value.trim();
+ if(value==='')return null;
+ return /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value)?Number(value):NaN;
+}
+
+function shuntingCycles(delay,frequency){
+ return Number.isFinite(delay)&&Number.isFinite(frequency)&&frequency>0 ? delay*frequency : null;
+}
+function updateShuntingCycles(){
+ const delay=numericValue($('shuntingDelay'));
+ const frequency=numericValue($('FTrfclk'));
+ const cycles=shuntingCycles(delay,frequency);
+ $('shuntingCycles').value=Number.isFinite(cycles) ? Number(cycles.toPrecision(12)) : '';
+}
+function parameters(){
+ const fields=Object.fromEntries(durationInputs.map(input=>[input.name,numericValue(input)]));
+ const {shuntingDelay,FTrfclk,vetoR,vetoT,...rest}=fields;
+ // Keep the exact saved cycle value when the displayed delay and frequency still match it.
+ const cycles=loadedShunting?.delay===shuntingDelay&&loadedShunting.frequency===FTrfclk
+  ? loadedShunting.cycles
+  : shuntingCycles(shuntingDelay,FTrfclk);
+ return {...rest,Ma:legacyMa,FTrfclk,rfoff2eje:cycles,...(alignRF.checked ? {alignRF:true} : {}),
+  ...(vetoR===null&&vetoT===null ? {} : {vetoR,vetoT})};
+}
+function gate(){for(const name of buttons)$(name).disabled=busy; $('writeFPGAButton').disabled=busy||!writeReady; $('activate').disabled=busy||!stageID;}
+function invalidate(){
+ durationRevision++;
+ writeReady=false;
+ stageID=null;
+ stagedSnapshot=null;
+ gate();
+}
+function message(text){$('status').textContent=text;$('status').dataset.error='false';}
+async function request(path,body){
+ let res;try{res=await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json','X-MRTOF-Token':session.token},body:JSON.stringify(body)}:{});}catch{throw Error('Cannot reach the Node.js web server. Check its terminal, restart it if needed, then refresh this page.');}
+ let data;try{data=await res.json();}catch{throw Error(`Web server returned HTTP ${res.status} with an unreadable response.`);}
+ if(!res.ok){const error=Error(data.error||`HTTP ${res.status}`);error.diagnostic=data;throw error;}return data;
+}
+async function action(fn){if(busy)return;busy=true;gate();try{await fn();}catch(e){stageID=null;message(e.message);}finally{busy=false;gate();}}
+function table(parent,values){parent.replaceChildren();for(const [name,value]of Object.entries(values)){const row=document.createElement('div');row.className='timing-param';for(const text of [name,value==null?'—':value.toFixed(3)]){const p=document.createElement('p');p.textContent=text;row.append(p);}parent.append(row);}}
+const chart=$('chart');
+
+export async function previewAcquisitionTiming(analyteDelay, referenceDelay, previewChart, edges) {
+ const input={...parameters(),FT1eje2MTeje:analyteDelay,FT2eje2MTeje:referenceDelay};
+ const data=await request('timing-preview',{parameters:input});
+ table(edges,data.timings);
+ if(previewChart.closest('dialog').open){
+  await plotTiming(previewChart,timingDiagram(data,data.mapping),'acquisition-preview');
+ }
+}
+
+async function display(data){
+ await plotTiming(chart,timingDiagram(data,data.mapping),'user-defined');
+ $('chartTitle').textContent='Timing Signal (User Defined)';
+ const alignment=data.parameters.alignRF ? 'FT RF bursts aligned in both TAGs. ' : '';
+ const veto=Object.hasOwn(data.parameters,'vetoR') ? 'Veto shows both programmed windows. ' : '';
+ $('chartNote').textContent=alignment+'Preview routes both pulses to BN. '+veto+'FPGA output routing and polarity are set on the device.';
+ current=data;
+ table($('calcTimings'),data.timings);
+}
+const chartRowOrder=[
+ 'FT eje (NIM)','FT eje (TTL)','TAG',
+ 'rQT A','rQT B','FT A','FT B','fQT A','fQT B',
+ 'FT RF','DT','MT eje','MT inj','BN','MF','Veto',
+];
+const chartStyle=getComputedStyle(chart);
+const phaseColors=['accumulate','cool','transfer'].map(phase=>chartStyle.getPropertyValue(`--phase-${phase}`).trim());
+function timingDiagram(data,mapping){
+ const ticks=data.ticks,period=ticks[0];
+ const timingTicks=Object.fromEntries(mapping.map((name,index)=>[name,ticks[index]]));
+ const outputs=[...data.outputs].sort((a,b)=>chartRowOrder.indexOf(a.name)-chartRowOrder.indexOf(b.name));
+ const signals=outputs.map(output=>{
+  const pairs=[],mask=Number(output.value),polarity=Number(output.xorMask);
+  for(let bit=0;bit<31;bit++)if((mask>>>bit)&1){
+   const a=ticks[bit*2+2],b=ticks[bit*2+3];
+   if(Number.isInteger(a)&&Number.isInteger(b)&&a>=0&&b>=0&&a<=period&&b<=period&&a!==b)pairs.push([a,b]);
+  }
+  const edges=[...new Set([0,period,...pairs.flat().filter(t=>t>0&&t<period)])].sort((a,b)=>a-b);
+  const valueAt=t=>Number(pairs.some(([on,off])=>on<off?t>=on&&t<off:t>=on||t<off))^polarity;
+  return {edges,valueAt};
+ });
+ const inCycle=t=>Number.isInteger(t)&&t>=0&&t<period;
+ let origin=[timingTicks.rQT_acc,timingTicks.fQT_acc].find(inCycle);
+ if(origin===undefined&&period>0){
+  const ttl=signals[outputs.findIndex(output=>output.name==='FT eje (TTL)')];
+  if(ttl){
+   const {edges,valueAt}=ttl;
+   origin=edges.slice(0,-1).find((edge,index)=>{
+    const before=index===0?(edges.at(-2)+period)/2:(edges[index-1]+edge)/2;
+    return valueAt(before)===0&&valueAt(edge)===1;
+   });
+  }
+ }
+ if(origin===undefined)throw Error('Flawed timing configuration: no valid chart origin');
+ const wrap=t=>((t%period)+period)%period;
+ const displayTick=t=>wrap(t-origin);
+ const bands=[];
+ const phaseSequences=[
+  ['FT',['FT_acc1','FT_cool1','FT_thru1']],
+  ['FT',['FT_acc2','FT_cool2','FT_thru2']],
+  ['rQT',['rQT_acc','rQT_cool','rQT_eje','rQT_thru']],
+  ['fQT',['fQT_acc','fQT_cool','fQT_eje','fQT_thru']],
+ ];
+ if(period>0)for(const [name,sequence] of phaseSequences){
+  const rowA=outputs.findIndex(output=>output.name===`${name} A`);
+  const rowB=outputs.findIndex(output=>output.name===`${name} B`);
+  if(rowA<0||rowB<0)continue;
+  const firstRow=Math.min(rowA,rowB),lastRow=Math.max(rowA,rowB);
+  for(let i=0;i<sequence.length-1;i++){
+   const start=timingTicks[sequence[i]],end=timingTicks[sequence[i+1]];
+   if(!inCycle(start)||!inCycle(end)||start===end)continue;
+   const duration=start<end?end-start:period-start+end;
+   const on=displayTick(start),off=on+duration;
+   bands.push({on,off:Math.min(off,period),firstRow,lastRow,color:phaseColors[i]});
+   if(off>period)bands.push({on:0,off:off-period,firstRow,lastRow,color:phaseColors[i]});
+  }
+ }
+ const rows=signals.map(({edges,valueAt},row)=>{
+  const times=[...new Set([0,period,...edges.map(displayTick)])].sort((a,b)=>a-b);
+  const levels=times.slice(0,-1).map((a,i)=>valueAt(wrap((a+times[i+1])/2+origin)));
+  return {name:outputs[row].name,times,levels};
+ });
+ return {period,bands,rows};
+}
+function readTime(timestamp){
+ const date=new Date(timestamp);
+ const month=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][date.getMonth()];
+ const pad=value=>String(value).padStart(2,'0');
+ return `${pad(date.getDate())}-${month}-${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+async function showReadback({words,ip,port,mode,timestamp},reference,remembered=false){
+ const readback=chartFromReadback(words,reference.outputs);
+ const values=Object.fromEntries(Object.keys(reference.timings).map(name=>[name,null]));
+ const mapping=[...basicTimingSlots,...vetoTimingSlots];
+ mapping.forEach((name,i)=>{values[name]=readback.ticks[i]/200;});
+ const label=`${ip}:${port}`;
+ await plotTiming(chart,timingDiagram(readback,mapping),'fpga:'+label);
+ $('chartTitle').textContent=remembered?'Timing Signals (Remembered)':'Timing Signals (Read back)';
+ $('chartNote').textContent=`Timing registers, output masks and XOR polarity read from ${label} (${mode}). Staged memory; active output state is not verified.`;
+ $('readStatus').textContent=`Read from ${ip} at ${readTime(timestamp)}`;
+ table($('fpgaTimings'),values);
+ return readback;
+}
+async function restoreReadback(reference){
+ try{
+  const saved=JSON.parse(localStorage.getItem(readbackStorageKey));
+  if(!saved||saved.mode!==session.mode||typeof saved.ip!=='string'||!Number.isFinite(saved.timestamp)||
+     !Number.isFinite(new Date(saved.timestamp).getTime())||saved.timestamp<(reference.lastSentAt??0))return null;
+  const readback=await showReadback(saved,reference,true);
+  return durationsFromTicks(readback.ticks);
+ }catch{return false;}
+}
+async function saveToFile(){
+ requireSavedRfWait();
+ const before=snapshot();
+ const data=await request('save',{parameters:parameters()});
+ if(before!==snapshot())throw Error('Inputs changed during save.');
+ await display(data);
+ if(before!==snapshot())throw Error('Inputs changed during save.');
+ stageID=null;
+ stagedSnapshot=null;
+ message('Parameters calculated and saved to settings.json.');
+}
+async function load(remember=false){
+ const data=await request(remember ? 'parameters?restore=1' : 'parameters');
+ const {Ma,rfoff2eje,FTrfclk,alignRF:alignmentEnabled,...rest}=data.parameters;
+ alignRF.checked=alignmentEnabled===true;
+ if(remember)rest.rf2acc=data.localRfWait??rest.rf2acc;
+ legacyMa=Ma;
+ savedRfWait=rest.rf2acc;
+ const delay=rfoff2eje/FTrfclk;
+ for(const [name,value] of Object.entries({vetoR:'',vetoT:'',...rest,FTrfclk,shuntingDelay:Number(delay.toPrecision(12))})){
+  const input=$(name);
+  input.value=value;
+  input.classList.remove('unrecovered');
+ }
+ loadedShunting={delay:numericValue($('shuntingDelay')),frequency:FTrfclk,cycles:rfoff2eje};
+ updateShuntingCycles();
+ invalidate();
+ const before=snapshot();
+ const restored=remember ? await restoreReadback(data) : null;
+ if(restored){
+  current=data;
+  table($('calcTimings'),data.timings);
+ }else{
+  await display(data);
+ }
+ if(before!==snapshot())throw Error('Inputs changed while loading server parameters');
+ if(restored){
+  applyReadbackDurations(restored);
+  message('Last FPGA readback restored. Use Test Timing before writing.');
+ }else{
+  const source=data.restoredSent ? 'Last sent parameters restored.' : 'Server parameters loaded.';
+  message(source+' Use Test Timing before writing.');
+ }
+}
+function hasUnsavedRfWait(){
+ return numericValue(rfWait)!==savedRfWait;
+}
+function requireSavedRfWait(){
+ if(hasUnsavedRfWait())throw Error('Press Enter in FT RF Settle Time to save the edit first.');
+}
+rfWait.addEventListener('keydown',event=>{
+ if(event.key!=='Enter')return;
+ event.preventDefault();
+ if(event.repeat||!hasUnsavedRfWait())return;
+ action(async()=>{
+  const value=numericValue(rfWait);
+  if(!Number.isFinite(value))throw Error('Enter a finite FT RF Settle Time value.');
+  const result=await request('rf-wait',{rf2acc:value});
+  savedRfWait=result.rf2acc;
+  invalidate();
+  if(hasUnsavedRfWait())message('Earlier FT RF Settle Time value saved. Press Enter to save the current edit.');
+  else message('FT RF Settle Time saved locally.');
+ });
+});
+$('durations').addEventListener('submit',e=>e.preventDefault());
+$('durations').addEventListener('input',()=>{
+ updateShuntingCycles();
+ invalidate();
+ message(hasUnsavedRfWait() ? 'Press Enter in FT RF Settle Time to save the edit.' : 'Parameters changed. Use Test Timing before writing.');
+});
+for(const name of ['ip','port'])$(name).addEventListener('input',()=>{stageID=null;stagedSnapshot=null;gate();});
+$('testTiming').onclick=()=>action(async()=>{
+ invalidate();
+ if(!current)throw Error('Click Load File before testing timing.');
+ requireSavedRfWait();
+ const input=parameters();
+ if(Object.hasOwn(input,'vetoR')&&![input.vetoR,input.vetoT].every(Number.isFinite)){
+  throw Error('Enter both veto margins as numbers, or leave both blank');
+ }
+ if(Object.values(input).some(value=>typeof value!=='boolean'&&!Number.isFinite(value)))throw Error('Enter a finite number for every duration parameter.');
+ const revision=durationRevision;
+ const data=await request('calculate',{parameters:input});
+ if(revision!==durationRevision)throw Error('Parameters changed. Run Test Timing again.');
+ await display(data);
+ if(revision!==durationRevision)throw Error('Parameters changed. Run Test Timing again.');
+ writeReady=true;
+ $('readStatus').textContent='';
+ $('readError').hidden=true;
+ $('readError').textContent='';
+ $('fpgaTimings').textContent='Click Read FPGA to display device timings.';
+ message('Timing validated on the Node.js server. Ready to write to FPGA.');
+});
+$('readServer').onclick=()=>action(load);
+$('saveToFile').onclick=()=>action(saveToFile);
+$('writeFPGAButton').onclick=()=>action(async()=>{
+ const values=parameters();
+ if(!writeReady||Object.keys(values).some(name=>values[name]!==current.parameters[name]))throw Error('Run Test Timing before writing.');
+ if(!confirm('Write the 64 base timing values to this device? Existing output routing/polarity is preserved. This does not activate.'))return;
+ stageID=null;
+ const before=snapshot(),selected=target();
+ const submitted=editableInputs.map(input=>[input,input.value]);
+ const result=await request('stage',{...selected,ticks:current.ticks,parameters:current.parameters,ack:true});
+ if(selected.ip===target().ip&&selected.port===target().port){
+  for(const [input,value] of submitted){
+   if(input.value===value)input.classList.remove('pending-write');
+  }
+ }
+ stagedSnapshot=before;
+ message(result.message);
+});
+function applyReadbackDurations(reconstructed){
+ for(const input of durationInputs){
+  if(input.name==='rf2acc'){
+   input.classList.remove('unrecovered');
+   continue;
+  }
+  if(input.name==='FTrfclk'){
+   input.classList.remove('unrecovered');
+   continue;
+  }
+  const recovered=Number.isFinite(reconstructed[input.name]);
+  if(recovered)input.value=reconstructed[input.name];
+  input.classList.toggle('unrecovered',!recovered);
+  if(recovered&&input.name==='shuntingDelay')loadedShunting=null;
+ }
+ updateShuntingCycles();
+ invalidate();
+ const ftCoolingNote='FTejeLead' in reconstructed
+  ? ' FT Ejection Lead was measured from the end of Cool in both FT cycles.'
+  : ' FT Ejection Lead requires matching measurements from both FT cycles.';
+ console.log(`${Object.keys(reconstructed).length} parameters reconstructed from FPGA memory.${ftCoolingNote} Fields with dashed borders retain previous values.`);
+}
+// Only the labeled Read FPGA click handler requests device-state reads.
+$('readFPGAButton').onclick=()=>action(async()=>{
+ stageID=null;const before=snapshot(),selected=target(),started=Date.now();
+ const label=`${selected.ip||'(no IP)'}:${selected.port}`;
+ $('readError').hidden=true;$('readError').textContent='';
+ message(`Reading FPGA at ${label}…`);$('readFPGAButton').textContent='Reading…';
+ try{
+  const result=await request('read',{...selected,explicitRead:true});
+  if(!current)throw Error('Server parameters have not loaded. Click Load File and try Read FPGA again.');
+  const readback={...selected,mode:session.mode,timestamp:Date.now(),words:result.words};
+  await showReadback(readback,current);
+  let remembered=true;
+  try{localStorage.setItem(readbackStorageKey,JSON.stringify(readback));}catch{remembered=false;}
+  const verifiedCandidate=result.verified&&before===snapshot()&&before===stagedSnapshot;
+  applyReadbackDurations(result.durations);
+  $('log').textContent=JSON.stringify(result,null,2);
+  // A matching upload remains verified; reconstruction alone does not change device memory.
+  stageID=verifiedCandidate?result.id:null;stagedSnapshot=verifiedCandidate?snapshot():null;
+  const zero=Object.values(result.words).every(v=>v===0);
+  const text=`Read complete from ${label} (${session.mode}) in ${((Date.now()-started)/1000).toFixed(1)} s: ${Object.keys(result.words).length} words received.${zero?' All returned words are zero.':''}${result.verified?' Staged timings match the last write.':''}`;
+  message(remembered?text:`${text} Browser storage is unavailable or full. This read could not be saved for reload.`);
+ }catch(error){
+  const diagnostic={time:new Date().toISOString(),mode:session.mode,target:selected,elapsedSeconds:(Date.now()-started)/1000,...error.diagnostic,error:error.message};
+  $('readError').textContent=JSON.stringify(diagnostic,null,2);$('readError').hidden=false;
+  $('log').textContent=JSON.stringify(diagnostic,null,2);message(`Read failed: ${error.message}`);$('status').dataset.error='true';
+ }finally{$('readFPGAButton').textContent='Read FPGA';}
+});
+$('activate').onclick=()=>action(async()=>{if(stagedSnapshot!==snapshot())throw Error('Parameters or target changed. Write and Read again.');if(prompt('Z00 applies staged memory. Type ACTIVATE to proceed.')!=='ACTIVATE')return;const id=stageID;stageID=null;stagedSnapshot=null;const result=await request('activate',{...target(),id,confirm:'ACTIVATE'});message(result.message);});
+await action(()=>load(true));
