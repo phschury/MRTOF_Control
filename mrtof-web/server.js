@@ -322,19 +322,25 @@ export function defaultBindHost(interfaces=networkInterfaces(),platform=process.
 
 if(process.argv[1]===fileURLToPath(import.meta.url)){
  const host=process.env.HOST?.trim()||defaultBindHost();
- const port=Number(process.env.PORT||8080);
+ const configuredPort=process.env.PORT?.trim();
+ let port=Number(configuredPort||80);
  if(!Number.isInteger(port)||port<1||port>65535){console.error('PORT must be an integer from 1 to 65535.');process.exit(1);}
  const live=process.env.MRTOF_LIVE!=='0';
  const server=createApp({live,logTemperatures:true,host});
  server.on('error',error=>{
-  console.error(error.code==='EADDRINUSE'
-   ? `Port ${port} is already in use on ${host}. Stop the other server or use PORT=${port===65535?8081:port+1} npm start.`
-   : `Unable to start MRTOF: ${error.message}`);
+  if(!configuredPort&&port===80&&['EADDRINUSE','EACCES','EPERM'].includes(error.code)){
+   console.warn(`Port 80 is unavailable on ${host} (${error.code}). Trying port 8081.`);
+   port=8081;
+   server.listen(port,host);
+   return;
+  }
+  console.error(`Unable to start MRTOF on ${host}:${port}: ${error.message}`);
   process.exitCode=1;
  });
- server.listen(port,host,()=>{
+ server.once('listening',()=>{
   const urlHost=host.includes(':') ? `[${host}]` : host;
   console.log(`MRTOF http://${urlHost}:${server.address().port} — ${live?'LIVE':'SIMULATION'}`);
   console.log('Use `MRTOF_LIVE=0 npm start` to run in simulation mode.');
  });
+ server.listen(port,host);
 }

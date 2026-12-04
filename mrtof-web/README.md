@@ -11,7 +11,7 @@ cd /Users/phschury/Documents/Codex/MRTOF-Timing-Controller/mrtof-web
 npm start
 ```
 
-Open the URL printed at startup. On Linux the server uses the first assigned wired IPv4 address, with `127.0.0.1` as a fallback. On other platforms it defaults to `127.0.0.1`. Use `HOST` to override the address or `PORT` to override port 8080. The server starts in **LIVE HARDWARE** mode unless you select simulation below. It contacts the FPGA only when you explicitly request a device action. Stop with Ctrl-C.
+Open the URL printed at startup. On Linux the server uses the first assigned wired IPv4 address, with `127.0.0.1` as a fallback. On other platforms it defaults to `127.0.0.1`. It tries port 80, then port 8081 if port 80 is busy or requires additional permissions. Use `HOST` to override the address or `PORT` to require a specific port. The server starts in **LIVE HARDWARE** mode unless you select simulation below. It contacts the FPGA only when you explicitly request a device action. Stop with Ctrl-C.
 
 To use in-memory registers in **SIMULATION** mode, stop and restart with:
 
