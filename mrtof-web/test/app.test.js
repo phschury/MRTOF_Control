@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {get} from 'node:http';
 import net from 'node:net';
+import {EventEmitter} from 'node:events';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -9,6 +10,9 @@ import {createApp,defaultBindHost} from '../server.js';
 import {compile,exchange} from '../protocol.js';
 import {calculate} from '../public/calculator.js';
 import {previewBN2VetoRegisters} from '../bn2-veto.js';
+import {trapVoltageFieldIds,validateTrapPreset,trapDacRows,trapDacPhases,emptyTrapDacConnections,defaultTrapDacConnections,validateTrapDacConnections,restoreSavedTrapDacConnections,stepTrapDacNumber,conflictingTrapDacAssignments,repairLegacyTrapDacConnections,stepTrapVoltageText,trapVoltageCounts,trapReadbackDiffers,parseTrapVoltageText,scaleTrapVoltageText,shiftTrapVoltageText,initializeTrapDacReadback} from '../public/trap-voltages.js';
+import {readTrapDacChannel,readTrapDacSnapshot,trapDacReadPlan,writeTrapDacChannel,writeAndReadTrapDacChannel} from '../trap-dac.js';
+import {createTrapPresetStore} from '../trap-presets.js';
 const seed=JSON.parse(await readFile(new URL('../public/seed.json',import.meta.url)));
 const listen=s=>new Promise(r=>s.listen(0,'127.0.0.1',()=>r(s.address().port)));
 const close=s=>new Promise(r=>s.close(r));
@@ -37,6 +41,920 @@ test('HTTP accepts the configured LAN Host and rejects unrelated hosts',async()=
   assert.equal(await statusFor('unrelated.example'),403);
  }finally{await close(server);}
 });
+test('Trap Voltages tab serves its trap assembly illustration',async()=>{
+ const server=createApp({live:false});
+ const handler=server.listeners('request')[0];
+ const request=async url=>{
+  const response={};
+  await handler({method:'GET',url,headers:{host:'localhost'}},{
+   writeHead(status,headers){response.status=status;response.headers=headers;},
+   end(body){response.body=body;},
+  });
+  return response;
+ };
+ const page=await request('/');
+ assert.equal(page.status,200);
+ const trapSection=page.body.toString().match(/<section[^>]*data-page="trap-voltages"[^>]*>([\s\S]*?)<\/section>/);
+ assert.ok(trapSection);
+ assert.match(trapSection[1],/<div class="trap-toolbar">\s*<div class="trap-title-controls">\s*<h2>Trap Voltages<\/h2>\s*<div class="trap-scale-controls trap-actions">/);
+ assert.match(trapSection[1],/<button id="trapScale"[^>]*>Scale<\/button>\s*<input id="trapScaleFactor"[^>]*min="0" max="2" step="0.01" value="1.00"/);
+ assert.match(trapSection[1],/<button id="trapShift"[^>]*>Shift<\/button>\s*<input id="trapShiftOffset"[^>]*min="-1.00" max="1.00" step="0.01" value="0.00"/);
+ assert.match(trapSection[1],/<button id="trapSetAll"[^>]*\bhidden\b[^>]*>Set All<\/button>/);
+ assert.match(trapSection[1],/<button id="trapLoadPreset"[^>]*>Load<\/button>/);
+ assert.match(trapSection[1],/<button id="trapRead"[^>]*>Read<\/button>\s*<button id="trapLoadPreset"/);
+ assert.match(trapSection[1],/<p[^>]*id="trapReadStatus"[^>]*>/);
+ assert.match(trapSection[1],/<progress id="trapSetAllProgress"[^>]*\bhidden\b[^>]*><\/progress>/);
+
+ assert.match(trapSection[1],/<button id="trapSavePreset"[^>]*>Save<\/button>/);
+ assert.match(trapSection[1],/<div class="trap-footer">[\s\S]*?<button id="trapDefineDac"[^>]*>Define DAC Connections<\/button>/);
+ assert.match(trapSection[1],/<dialog id="trapDacDialog"[^>]*>/);
+ assert.match(trapSection[1],/<tbody id="trapDacRows"><\/tbody>/);
+ for(const [,label] of trapDacPhases)assert.ok(trapSection[1].includes(`<th scope="col">${label}</th>`));
+ assert.match(trapSection[1],/<button id="trapDacSave"[^>]*>Save<\/button>/);
+ assert.match(trapSection[1],/<button id="trapDacCancel"[^>]*>Cancel<\/button>/);
+
+ assert.match(trapSection[1],/<dialog id="trapSaveDialog"[^>]*>/);
+ assert.match(trapSection[1],/<input[^>]*id="trapPresetName"[^>]*maxlength="40"[^>]*required/);
+ assert.match(trapSection[1],/<textarea id="trapPresetDescription"[^>]*maxlength="256"/);
+ assert.match(trapSection[1],/<dialog id="trapLoadDialog"[^>]*>/);
+ assert.match(trapSection[1],/<select id="trapPresetList"[^>]*size="8"/);
+ assert.match(trapSection[1],/<div id="trapSelectedDescription"[^>]*>/);
+ for(const [id,label] of [['trapLoadConfirm','Load'],['trapLoadCancel','Cancel'],['trapDeletePreset','Delete']]){
+  assert.match(trapSection[1],new RegExp(`<button id="${id}"[^>]*>${label}</button>`));
+ }
+
+ assert.match(page.body.toString(),/<script type="module" src="\/trap-voltages\.js"><\/script>/);
+ const presetScript=await request('/trap-voltages.js');
+ assert.equal(presetScript.status,200);
+ assert.equal(presetScript.headers['Content-Type'],'text/javascript');
+
+ assert.match(trapSection[1],/<div class="trap-assembly-layout">\s*<img[^>]*>\s*<div class="trap-labels">\s*<span>Analyte Trap<\/span>\s*<span>Reference Trap<\/span>\s*<\/div>/);
+ assert.match(trapSection[1],/<img[^>]*src="\/trap-assembly\.png"/);
+ assert.match(trapSection[1],/<div class="analyte-trap-voltage-labels"[^>]*>\s*<span>Shim<\/span>\s*<span>V3<\/span>\s*<span>V2<\/span>\s*<span>V1<\/span>/);
+ assert.match(trapSection[1],/<div class="reference-trap-voltage-labels"[^>]*>\s*<span>V1<\/span>\s*<span>V2<\/span>\s*<span>V3<\/span>\s*<span>Shim<\/span>/);
+ assert.match(trapSection[1],/<div class="analyte-trap-phase-labels"[^>]*>\s*<span>Acc\. A<\/span>\s*<span>Acc\. R<\/span>\s*<span>Cool<\/span>\s*<span>Xfer<\/span>\s*<span>Thru<\/span>/);
+ const grids=[...trapSection[1].matchAll(/<div class="trap-voltage-grid">([\s\S]*?)<\/div>/g)];
+ assert.equal(grids.length,3);
+ const spacer='<span class="trap-voltage-grid-spacer" aria-hidden="true"></span>';
+ assert.equal(grids[0][1].slice(0,grids[0][1].indexOf(spacer)).match(/<input /g).length,4);
+ assert.ok(grids[2][1].indexOf(spacer)<grids[2][1].indexOf('<input '));
+ assert.equal(grids[0][1].split(spacer).length,2);
+ assert.equal(grids[2][1].split(spacer).length,2);
+
+ const phaseNames=['acc','cool','xfer','thru'];
+ for(const [index,trap,electrodes] of [[0,'analyte',['shim','v3','v2','v1']],[2,'reference',['v1','v2','v3','shim']]]){
+  const fields=[...grids[index][1].matchAll(/<input id="([^"]+)"[^>]*type="text" inputmode="decimal"[^>]*>/g)];
+  assert.deepEqual(fields.map(([,id])=>id),phaseNames.flatMap(phase=>electrodes.map(electrode=>`${trap}-${phase}-${electrode}`)));
+  assert(fields.every(([tag])=>!(/\svalue=/.test(tag))));
+ }
+ assert.match(trapSection[1],/<div class="flat-trap-voltage-labels"[^>]*>\s*<span>F1<\/span>\s*<span>F2<\/span>\s*<span>F3<\/span>\s*<span>F4<\/span>\s*<span>F5<\/span>\s*<span>F6<\/span>\s*<span>F7<\/span>\s*<span[^>]*>RF<sub>DC<\/sub><\/span>/);
+ const flatGrid=grids[1][1];
+ assert.equal(flatGrid.split(spacer).length,2);
+ assert.equal(flatGrid.split(spacer)[0].match(/<input /g).length,24);
+ const flatFields=[...flatGrid.matchAll(/<input id="([^"]+)"[^>]*type="text" inputmode="decimal"[^>]*>/g)];
+ assert.deepEqual(flatFields.map(([,id])=>id),['acc-a','acc-r','cool','thru'].flatMap(phase=>[...Array.from({length:7},(_,n)=>`flat-${phase}-f${n+1}`),`flat-${phase}-rf-dc`]));
+ assert(flatFields.every(([tag])=>!(/\svalue=/.test(tag))));
+ const picture=await request('/trap-assembly.png');
+ assert.equal(picture.status,200);
+ assert.equal(picture.headers['Content-Type'],'image/png');
+ assert.deepEqual(picture.body,await readFile(new URL('../public/trap-assembly.png',import.meta.url)));
+});
+test('Trap Voltages preset schema matches all 64 fields and enforces name and description limits',async()=>{
+ const html=await readFile(new URL('../public/index.html',import.meta.url),'utf8');
+ const section=html.match(/<section[^>]*data-page="trap-voltages"[^>]*>([\s\S]*?)<\/section>/)[1];
+ const fieldIds=[...section.matchAll(/<input id="([^"]+)"[^>]*type="text" inputmode="decimal"[^>]*>/g)].map(([,id])=>id);
+ assert.deepEqual(fieldIds,trapVoltageFieldIds);
+ assert.equal(fieldIds.length,64);
+ assert.equal(new Set(fieldIds).size,64);
+ const voltages=Object.fromEntries(fieldIds.map((id,index)=>[id,index%4===0?null:index%4===1?0:index%4===2?-12.345:67.89]));
+ const preset={name:'N'.repeat(40),description:'D'.repeat(256),voltages};
+ assert.deepEqual(validateTrapPreset(preset),preset);
+ for(const change of [{name:''},{name:'   '},{name:'X'.repeat(41)},{description:'X'.repeat(257)},{description:null}]){
+  assert.throws(()=>validateTrapPreset({...preset,...change}));
+ }
+ const missing={...voltages};
+ delete missing[fieldIds[0]];
+ for(const value of [missing,{...voltages,unknown:1},{...voltages,[fieldIds[0]]:Infinity},{...voltages,[fieldIds[0]]:'1.5'}]){
+  assert.throws(()=>validateTrapPreset({...preset,voltages:value}));
+ }
+});
+
+test('Trap Voltages preset API persists, validates, loads and deletes only with confirmation',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'mrtof-trap-presets-'));
+ const presetFile=join(dir,'trap-presets.json');
+ let calls=0;
+ const newApp=()=>createApp({settingsFile:join(dir,'settings.json'),trapPresetsFile:presetFile,live:true,transport:async()=>{calls++;throw Error('Unexpected hardware access');}});
+ const voltages=Object.fromEntries(trapVoltageFieldIds.map((id,index)=>[id,index%4===0?null:index%4===1?0:index%4===2?-12.345:67.89]));
+ const first={name:'Analyte reference test',description:'Preset for a test.\nSecond line.',voltages};
+ const second={name:'Reference variation',description:'',voltages:{...voltages,[trapVoltageFieldIds[0]]:11.23}};
+ async function client(server){
+  const handler=server.listeners('request')[0];
+  const request=async(url,body,token)=>{
+   const response={};
+   await handler({
+    method:body===undefined?'GET':'POST',url,
+    headers:{host:'localhost',...(token?{'x-mrtof-token':token}:{}),...(body===undefined?{}:{'content-type':'application/json'})},
+    async *[Symbol.asyncIterator](){if(body!==undefined)yield JSON.stringify(body);},
+   },{
+    writeHead(status,headers){response.status=status;response.headers=headers;},
+    end(body){response.body=JSON.parse(body);},
+   });
+   return response;
+  };
+  const {body:{token}}=await request('/api/session');
+  return {request,api:(path='',body)=>request('/api/trap-presets'+path,body,token)};
+ }
+ try{
+  let {request,api}=await client(newApp());
+  assert.equal((await request('/api/trap-presets')).status,403);
+  assert.equal((await request('/api/trap-presets',first)).status,403);
+  assert.deepEqual((await api()).body,{presets:[]});
+  const invalid=await api('',{...first,name:'X'.repeat(41)});
+  assert.equal(invalid.status,400);
+  const [a,b]=await Promise.all([api('',first),api('',second)]);
+  assert.equal(a.status,201);
+  assert.equal(b.status,201);
+  const idA=a.body.preset.id,idB=b.body.preset.id;
+  assert.notEqual(idA,idB);
+  assert.equal((await api('',{...first,name:first.name.toUpperCase()})).status,409);
+  assert.equal((await api('',{...first,name:'Invalid voltage',voltages:{...voltages,[trapVoltageFieldIds[0]]:'bad'}})).status,400);
+  assert.deepEqual((await api()).body.presets,[a.body.preset,b.body.preset]);
+  const stored=JSON.parse(await readFile(presetFile,'utf8'));
+  assert.equal(stored.version,1);
+  assert.deepEqual(stored.presets,[{id:idA,...first},{id:idB,...second}]);
+  // Reopen from disk with a new server/session, not an in-memory cache.
+  ({api}=await client(newApp()));
+  assert.deepEqual((await api('/load',{id:idA})).body.preset,{id:idA,...first});
+  assert.deepEqual((await api('/load',{id:idB})).body.preset,{id:idB,...second});
+  assert.equal((await api('/delete',{id:idA,confirm:false})).status,400);
+  assert.equal((await api()).body.presets.length,2);
+  const deleted=await api('/delete',{id:idA,confirm:true});
+  assert.equal(deleted.status,200);
+  assert.deepEqual(deleted.body.presets,[b.body.preset]);
+  assert.equal((await api('/load',{id:idA})).status,404);
+  assert.equal((await api('/delete',{id:idA,confirm:true})).status,404);
+  ({api}=await client(newApp()));
+  assert.deepEqual((await api()).body.presets,[b.body.preset]);
+  assert.deepEqual(JSON.parse(await readFile(presetFile,'utf8')).presets,[{id:idB,...second}]);
+  await writeFile(presetFile,'corrupt data');
+  assert.equal((await api()).status,500);
+  assert.equal((await api('',first)).status,500);
+  assert.equal(await readFile(presetFile,'utf8'),'corrupt data');
+  assert.equal(calls,0);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('Trap Voltages DAC connection rows cover every applicable voltage field',()=>{
+ assert.equal(trapDacRows.length,16);
+ assert.deepEqual(trapDacRows.map(row=>row.id),[
+  'analyte-shim','analyte-v3','analyte-v2','analyte-v1',
+  'flat-f1','flat-f2','flat-f3','flat-f4','flat-f5','flat-f6','flat-f7','flat-rf-dc',
+  'reference-v1','reference-v2','reference-v3','reference-shim',
+ ]);
+ assert.deepEqual(trapDacRows.flatMap(row=>Object.values(row.fields)).sort(),[...trapVoltageFieldIds].sort());
+ for(const row of trapDacRows){
+  const expected=row.trap==='analyte'?['acc-a','cool','xfer','thru']:row.trap==='flat'?['acc-a','acc-r','cool','thru']:['acc-r','cool','xfer','thru'];
+  assert.deepEqual(Object.keys(row.fields),expected);
+ }
+ const connections=emptyTrapDacConnections();
+ assert.deepEqual(validateTrapDacConnections(connections),connections);
+ for(const row of trapDacRows){
+  assert.equal(connections[row.id].dac,null);
+  assert.deepEqual(Object.values(connections[row.id].channels),[null,null,null,null]);
+ }
+});
+test('Trap Voltages DAC defaults match the legacy webserver electrode and phase labels',()=>{
+ const defaults=defaultTrapDacConnections();
+ assert.deepEqual(Object.fromEntries(Object.entries(defaults).map(([id,item])=>[id,item.dac])),{
+  'analyte-shim':15,'analyte-v3':14,'analyte-v2':13,'analyte-v1':12,
+  'flat-f1':0,'flat-f2':5,'flat-f3':4,'flat-f4':6,'flat-f5':3,'flat-f6':1,'flat-f7':2,'flat-rf-dc':7,
+  'reference-v1':8,'reference-v2':9,'reference-v3':10,'reference-shim':11,
+ });
+ const channels={
+  analyte:{'acc-a':2,cool:1,xfer:0,thru:3},
+  flat:{'acc-a':0,'acc-r':2,cool:1,thru:3},
+  reference:{'acc-r':2,cool:1,xfer:0,thru:3},
+ };
+ for(const row of trapDacRows)assert.deepEqual(defaults[row.id].channels,channels[row.trap]);
+ assert.equal(defaults['flat-rf-dc'].dac,7);
+ assert.deepEqual(validateTrapDacConnections(defaults),defaults);
+ defaults['analyte-shim'].channels['acc-a']=null;
+ assert.equal(defaultTrapDacConnections()['analyte-shim'].channels['acc-a'],2);
+});
+test('Trap Voltages DAC number stepping wraps from 0 to 15 and back',()=>{
+ for(let value=0;value<16;value++){
+  assert.equal(stepTrapDacNumber(value,1),(value+1)%16);
+  assert.equal(stepTrapDacNumber(value,-1),(value+15)%16);
+ }
+ assert.equal(stepTrapDacNumber(null,1),0);
+ assert.equal(stepTrapDacNumber(null,-1),15);
+});
+test('Trap Voltages DAC duplicate submissions identify only the previous assignments',()=>{
+ const draft=emptyTrapDacConnections();
+ draft['analyte-shim'].dac=0;
+ draft['reference-shim'].dac=0;
+ draft['flat-f1'].dac=15;
+ assert.deepEqual(conflictingTrapDacAssignments(draft,'reference-shim'),[{id:'analyte-shim',phase:null}]);
+ draft['analyte-shim'].dac=null;
+ draft['reference-shim'].channels['acc-r']=2;
+ draft['reference-shim'].channels.cool=2;
+ draft['reference-shim'].channels.xfer=3;
+ assert.deepEqual(conflictingTrapDacAssignments(draft,'reference-shim','cool'),[{id:'reference-shim',phase:'acc-r'}]);
+ draft['reference-shim'].channels['acc-r']=null;
+ assert.deepEqual(validateTrapDacConnections(draft),draft);
+ assert.deepEqual(conflictingTrapDacAssignments(draft,'analyte-shim'),[]);
+ const legacy=structuredClone(draft);
+ legacy['analyte-shim'].dac=16;
+ legacy['flat-f2'].dac=15;
+ legacy['reference-shim'].channels.thru=2;
+ assert.throws(()=>validateTrapDacConnections(legacy));
+ const repaired=repairLegacyTrapDacConnections(legacy);
+ assert.equal(repaired['analyte-shim'].dac,null);
+ assert.equal(repaired['flat-f1'].dac,15);
+ assert.equal(repaired['flat-f2'].dac,null);
+ assert.equal(repaired['reference-shim'].channels.cool,2);
+ assert.equal(repaired['reference-shim'].channels.thru,null);
+ assert.equal(legacy['analyte-shim'].dac,16);
+});
+test('Trap Voltages DAC connections are validated and persist without hardware access',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'mrtof-dac-connections-'));
+ const settingsFile=join(dir,'settings.json');
+ const baseline={preservedSetting:'keep this'};
+ await writeFile(settingsFile,JSON.stringify(baseline));
+ let calls=0;
+ const newApp=()=>createApp({settingsFile,live:true,transport:async()=>{calls++;throw Error('Unexpected hardware access');}});
+ async function client(server){
+  const handler=server.listeners('request')[0];
+  const request=async(url,body,token)=>{
+   const response={};
+   await handler({
+    method:body===undefined?'GET':'POST',url,
+    headers:{host:'localhost',...(token?{'x-mrtof-token':token}:{}),...(body===undefined?{}:{'content-type':'application/json'})},
+    async *[Symbol.asyncIterator](){if(body!==undefined)yield JSON.stringify(body);},
+   },{
+    writeHead(status,headers){response.status=status;response.headers=headers;},
+    end(body){response.body=JSON.parse(body);},
+   });
+   return response;
+  };
+  const {body:{token}}=await request('/api/session');
+  return {request,api:body=>request('/api/trap-dac-connections',body,token)};
+ }
+ try{
+  let {request,api}=await client(newApp());
+  assert.equal((await request('/api/trap-dac-connections')).status,403);
+  assert.equal((await request('/api/trap-dac-connections',{connections:emptyTrapDacConnections()})).status,403);
+  assert.deepEqual((await api()).body.connections,defaultTrapDacConnections());
+  assert.deepEqual(JSON.parse(await readFile(settingsFile,'utf8')),baseline);
+  const connections=Object.fromEntries(trapDacRows.map((row,index)=>[row.id,{
+   dac:index===0?null:index===1?0:index===2?15:index-1,
+   channels:Object.fromEntries(Object.keys(row.fields).map((phase,n)=>[phase,index===0?null:n])),
+  }]));
+  assert.equal((await api({connections})).status,200);
+  assert.deepEqual((await api()).body.connections,connections);
+  assert.deepEqual(JSON.parse(await readFile(settingsFile,'utf8')),{...baseline,trapDacConnections:connections});
+  const invalids=[
+   {...connections,'analyte-shim':{...connections['analyte-shim'],dac:-1}},
+   {...connections,'analyte-shim':{...connections['analyte-shim'],dac:1.5}},
+   {...connections,'analyte-shim':{...connections['analyte-shim'],dac:16}},
+   {...connections,'analyte-shim':{...connections['analyte-shim'],dac:0}},
+   {...connections,'analyte-shim':{...connections['analyte-shim'],channels:{...connections['analyte-shim'].channels,'acc-a':0,cool:0}}},
+   {...connections,'analyte-shim':{...connections['analyte-shim'],channels:{...connections['analyte-shim'].channels,'acc-a':4}}},
+   {...connections,'analyte-shim':{...connections['analyte-shim'],channels:{...connections['analyte-shim'].channels,'acc-r':1}}},
+   {...connections,'flat-f1':{...connections['flat-f1'],channels:{...connections['flat-f1'].channels,xfer:0}}},
+   {},
+  ];
+  for(const bad of invalids)assert.equal((await api({connections:bad})).status,400);
+  ({api}=await client(newApp()));
+  assert.deepEqual((await api()).body.connections,connections);
+  assert.equal(calls,0);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('Trap Voltages DAC protocol encodes binary R addresses and signed split replies',async()=>{
+ const target={ip:'192.0.2.50',port:5001};
+ const requests=[];
+ function fakeConnect(chunks,finish='end'){
+  return options=>{
+   assert.deepEqual(options,{host:target.ip,port:target.port});
+   const socket=new EventEmitter();
+   socket.destroy=()=>socket.emit('close');
+   socket.write=command=>{
+    requests.push([...command]);
+    queueMicrotask(()=>{
+     for(const chunk of chunks)socket.emit('data',Buffer.from(chunk));
+     if(finish)socket.emit(finish);
+    });
+   };
+   queueMicrotask(()=>socket.emit('connect'));
+   return socket;
+  };
+ }
+ // -1048 hundredths = 0xfbe8; DAC 15/channel 3 = 0xf3.
+ assert.equal(await readTrapDacChannel(target,15,3,{connect:fakeConnect([[0xfb],[0xe8]])}),-10.48);
+ assert.equal(await readTrapDacChannel(target,0,0,{connect:fakeConnect([[0x0e,0x12]])}),36.02);
+ assert.deepEqual(requests,[[0x52,0xf3],[0x52,0]]);
+ await assert.rejects(readTrapDacChannel(target,2,1,{connect:fakeConnect([[0x00]])}),/incomplete reply/);
+ await assert.rejects(readTrapDacChannel(target,2,1,{connect:fakeConnect([[0,1,2]])}),/exactly two/);
+ await assert.rejects(readTrapDacChannel(target,2,1,{connect:fakeConnect([],null),timeoutMs:10}),/reply timed out/);
+});
+test('Trap Voltages DAC reads mapped channels sequentially and stops on first failure',async()=>{
+ const target={ip:'192.0.2.50',port:5001};
+ const connections=defaultTrapDacConnections();
+ const plan=trapDacReadPlan(connections);
+ assert.equal(plan.length,64);
+ assert.equal(new Set(plan.map(({dac,channel})=>16*dac+channel)).size,64);
+ assert.equal(plan.filter(({dac})=>dac===7).length,4);
+ assert.deepEqual(plan.find(({fieldId})=>fieldId==='flat-cool-rf-dc'),{fieldId:'flat-cool-rf-dc',dac:7,channel:1});
+ assert.deepEqual(plan.find(({fieldId})=>fieldId==='flat-acc-a-f1'),{fieldId:'flat-acc-a-f1',dac:0,channel:0});
+ assert.deepEqual(plan.find(({fieldId})=>fieldId==='flat-acc-r-f2'),{fieldId:'flat-acc-r-f2',dac:5,channel:2});
+ const calls=[];
+ const progress=[];
+ const readings=await readTrapDacSnapshot(target,connections,{onProgress:event=>progress.push(event),readChannel:async(t,dac,channel,options)=>{
+  assert.deepEqual(t,target);
+  assert(options.timeoutMs>0&&options.timeoutMs<=2500);
+  calls.push([dac,channel]);
+  return (16*dac+channel-128)/100;
+ }});
+ assert.deepEqual(calls,plan.map(({dac,channel})=>[dac,channel]));
+ assert.deepEqual(progress,Array.from({length:64},(_,i)=>({completed:i+1,total:64})));
+ assert.deepEqual(readings,Object.fromEntries(plan.map(({fieldId,dac,channel})=>[fieldId,(16*dac+channel-128)/100])));
+ connections['flat-f1'].dac=null;
+ connections['flat-f2'].channels.cool=null;
+ assert.equal(trapDacReadPlan(connections).length,59);
+ let count=0;
+ progress.length=0;
+ await assert.rejects(readTrapDacSnapshot(target,connections,{onProgress:event=>progress.push(event),readChannel:async()=>{if(++count===3)throw Error('offline');return 0;}}),/offline/);
+ assert.equal(count,3);
+ assert.deepEqual(progress,[{completed:1,total:59},{completed:2,total:59}]);
+});
+test('Trap Voltages DAC read API uses saved Preferences and mapping, not caller address',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'mrtof-dac-read-'));
+ const settingsFile=join(dir,'settings.json');
+ const calls=[];
+ const streams=[];
+ const reader=async(target,connections)=>{
+  calls.push({target,connections});
+  return Object.fromEntries(trapDacReadPlan(connections).map(({fieldId,dac,channel})=>[fieldId,(16*dac+channel-128)/100]));
+ };
+ const create=(options={})=>createApp({settingsFile,live:true,trapDacReader:reader,...options});
+ async function client(server){
+  const handler=server.listeners('request')[0];
+  const request=async(url,body,token)=>{
+   const response={};
+   await handler({
+    method:body===undefined?'GET':'POST',url,
+    headers:{host:'localhost',...(token?{'x-mrtof-token':token}:{}),...(body===undefined?{}:{'content-type':'application/json'})},
+    async *[Symbol.asyncIterator](){if(body!==undefined)yield JSON.stringify(body);},
+   },{
+    writeHead(status,headers){response.status=status;response.headers=headers;},
+    flushHeaders(){response.events=[];streams.push(response);},
+    once(){},
+    write(chunk){response.events.push(JSON.parse(chunk));},
+    end(body){if(body!==undefined)response.body=JSON.parse(body);},
+   });
+   return response;
+  };
+  const {body:{token}}=await request('/api/session');
+  return {request,read:body=>request('/api/trap-dac/read',body??{},token)};
+ }
+ try{
+  await writeFile(settingsFile,JSON.stringify({devicePreferences:{dacIP:'',dacPort:''}}));
+  let c=await client(create());
+  assert.equal((await c.request('/api/trap-dac/read',{})).status,403);
+  assert.deepEqual((await c.read()).body,{mode:'unconfigured'});
+  assert.equal(calls.length,0);
+  const prefs={dacIP:'192.0.2.50',dacPort:''};
+  await writeFile(settingsFile,JSON.stringify({devicePreferences:prefs}));
+  c=await client(create({live:false}));
+  assert.deepEqual((await c.read()).body,{mode:'simulation'});
+  assert.equal(calls.length,0);
+  c=await client(create());
+  const result=await c.read({ip:'192.0.2.99',port:1});
+  assert.equal(result.status,200);
+  assert.deepEqual(calls[0],{target:{ip:'192.0.2.50',port:5001},connections:defaultTrapDacConnections()});
+  assert.equal(Object.keys(result.body.readings).length,64);
+  assert.equal(result.body.readings['flat-acc-a-f1'],-1.28);
+  assert.equal(result.body.unassigned,0);
+  const mapping=defaultTrapDacConnections();
+  mapping['flat-f1'].dac=null;
+  mapping['flat-f2'].channels.cool=null;
+  const legacyMapping=structuredClone(mapping);
+  delete legacyMapping['flat-rf-dc'];
+  const saved={devicePreferences:{...prefs,dacPort:'5101'},trapDacConnections:legacyMapping};
+  await writeFile(settingsFile,JSON.stringify(saved));
+  c=await client(create());
+  const partial=await c.read();
+  assert.equal(partial.status,200);
+  assert.equal(partial.body.unassigned,5);
+  assert.equal(Object.keys(partial.body.readings).length,59);
+  assert.equal(Object.hasOwn(partial.body.readings,'flat-acc-a-f1'),false);
+  assert.deepEqual(calls[1],{target:{ip:'192.0.2.50',port:5101},connections:mapping});
+  assert.deepEqual(JSON.parse(await readFile(settingsFile,'utf8')),saved);
+  // Both concurrent streams receive progress from the same sequential read.
+  let finishRead;
+  const gate=new Promise(r=>{finishRead=r;});
+  let channelsRead=0;
+  c=await client(create({trapDacReader:(target,connections,options)=>readTrapDacSnapshot(target,connections,{
+   ...options,readChannel:async()=>{if(++channelsRead===3)await gate;return 1.23;},
+  })}));
+  const first=c.read({progress:true});
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual(streams[0].events,[{completed:0,total:59},{completed:1,total:59},{completed:2,total:59}]);
+  const second=c.read({progress:true});
+  await new Promise(r=>setImmediate(r));
+  assert.equal(channelsRead,3);
+  assert.deepEqual(streams[1].events,[{completed:2,total:59}]);
+  finishRead();
+  const [firstResult,secondResult]=await Promise.all([first,second]);
+  assert.equal(channelsRead,59);
+  assert.match(firstResult.headers['Content-Type'],/application\/x-ndjson/);
+  assert.deepEqual(firstResult.events.slice(0,-1),Array.from({length:60},(_,completed)=>({completed,total:59})));
+  assert.deepEqual(firstResult.events.slice(2),secondResult.events);
+  const final=firstResult.events.at(-1);
+  assert.equal(final.done,true);
+  assert.equal(final.unassigned,5);
+  assert.equal(Object.keys(final.readings).length,59);
+  channelsRead=0;
+  c=await client(create({trapDacReader:(target,connections,options)=>readTrapDacSnapshot(target,connections,{
+   ...options,readChannel:async()=>{if(++channelsRead===3)throw Error('offline');return 1.23;},
+  })}));
+  const failedStream=await c.read({progress:true});
+  assert.deepEqual(failedStream.events.slice(0,-1),[{completed:0,total:59},{completed:1,total:59},{completed:2,total:59}]);
+  assert.match(failedStream.events.at(-1).error,/offline/);
+  assert.equal(Object.hasOwn(failedStream.events.at(-1),'readings'),false);
+  c=await client(create({trapDacReader:async()=>{throw Error('connection refused');}}));
+  const failed=await c.read();
+  assert.equal(failed.status,502);
+  assert.match(failed.body.error,/connection refused/);
+  assert.equal(Object.hasOwn(failed.body,'readings'),false);
+  await writeFile(settingsFile,JSON.stringify({...saved,trapDacConnections:emptyTrapDacConnections()}));
+  c=await client(create());
+  assert.deepEqual((await c.read()).body,{mode:'unassigned'});
+  assert.equal(calls.length,2);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('Trap Voltages RF DC migration preserves old DAC mappings and preset values',async()=>{
+ const defaults=defaultTrapDacConnections();
+ const legacyMap=structuredClone(defaults);
+ delete legacyMap['flat-rf-dc'];
+ assert.deepEqual(restoreSavedTrapDacConnections(legacyMap),defaults);
+ assert.throws(()=>validateTrapDacConnections(legacyMap));
+ legacyMap['flat-f1'].dac=7;
+ const restored=restoreSavedTrapDacConnections(legacyMap);
+ assert.equal(restored['flat-f1'].dac,7);
+ assert.equal(restored['flat-rf-dc'].dac,null);
+ assert.equal(restored['flat-rf-dc'].channels.cool,1);
+ assert.deepEqual(Object.fromEntries(Object.entries(restored).filter(([id])=>id!=='flat-rf-dc')),legacyMap);
+
+ const dir=await mkdtemp(join(tmpdir(),'mrtof-legacy-trap-preset-'));
+ const path=join(dir,'trap-presets.json');
+ try{
+  const legacyVoltages=Object.fromEntries(trapVoltageFieldIds.filter(id=>!id.endsWith('-rf-dc')).map(id=>[id,-1.23]));
+  const legacy={id:'old-preset',name:'Old preset',description:'Before RF DC',voltages:legacyVoltages};
+  const contents=JSON.stringify({version:1,presets:[legacy]});
+  await writeFile(path,contents);
+  const store=createTrapPresetStore(path);
+  assert.deepEqual(await store.list(),[{id:legacy.id,name:legacy.name,description:legacy.description}]);
+  const loaded=await store.load(legacy.id);
+  assert.equal(Object.keys(loaded.voltages).length,64);
+  for(const id of trapVoltageFieldIds)assert.equal(loaded.voltages[id],id.endsWith('-rf-dc')?null:-1.23);
+  assert.equal(await readFile(path,'utf8'),contents);
+  assert.throws(()=>validateTrapPreset(legacy));
+  const newPreset=await store.save({name:'New preset',description:'',voltages:loaded.voltages});
+  assert.deepEqual((await store.load(newPreset.id)).voltages,loaded.voltages);
+  assert.deepEqual((await store.load(legacy.id)).voltages,loaded.voltages);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('Trap Voltages caret stepping uses the digit to the left, decimal tenths, or far-left right digit',()=>{
+ const examples=[
+  ['12.34',0,1,'22.34',0],
+  ['12.34',1,1,'22.34',1],
+  ['12.34',2,1,'13.34',2],
+  ['12.34',3,1,'12.44',3],
+  ['12.34',4,-1,'12.24',4],
+  ['12.34',5,1,'12.35',5],
+  ['-12.34',3,1,'-11.34',3],
+  ['-12.34',0,-1,'-22.34',0],
+  ['99.99',5,1,'100.00',6],
+  ['-0.01',5,1,'0.00',4],
+  ['0.00',4,-1,'-0.01',5],
+  ['1.',2,1,'1.1',2],
+ ];
+ for(const [value,caret,direction,expected,expectedCaret] of examples){
+  assert.deepEqual(stepTrapVoltageText(value,caret,direction),{value:expected,caret:expectedCaret});
+ }
+ assert.equal(parseTrapVoltageText(''),null);
+ assert.equal(parseTrapVoltageText('-10.48'),-10.48);
+ assert(Number.isNaN(parseTrapVoltageText('nonsense')));
+ assert.equal(trapVoltageCounts(-327.68),-32768);
+ assert.equal(trapVoltageCounts(327.67),32767);
+ assert.equal(trapVoltageCounts(-10.48),-1048);
+ for(const value of [327.68,-327.69,0.001,NaN,null,'1'])assert.throws(()=>trapVoltageCounts(value));
+});
+test('Trap Voltages DAC write protocol sends exactly W/address/signed hundredths and reads the same channel',async()=>{
+ const target={ip:'192.0.2.50',port:5001};
+ const commands=[];
+ function fakeConnect({response=[],finish='end'}={}){
+  return options=>{
+   assert.deepEqual(options,{host:target.ip,port:target.port});
+   const socket=new EventEmitter();
+   socket.destroy=()=>socket.emit('close');
+   socket.write=command=>{
+    commands.push([...command]);
+    queueMicrotask(()=>{
+     if(response.length)socket.emit('data',Buffer.from(response));
+     if(finish)socket.emit(finish);
+    });
+   };
+   queueMicrotask(()=>socket.emit('connect'));
+   return socket;
+  };
+ }
+ await writeTrapDacChannel(target,7,2,-10.48,{connect:fakeConnect()});
+ await writeTrapDacChannel(target,15,3,327.67,{connect:fakeConnect()});
+ assert.deepEqual(commands,[[0x57,0x72,0xfb,0xe8],[0x57,0xf3,0x7f,0xff]]);
+ await assert.rejects(writeTrapDacChannel(target,2,1,0.25,{connect:fakeConnect({response:[1]})}),/unexpected write response/);
+ await assert.rejects(writeTrapDacChannel(target,2,1,0.25,{connect:fakeConnect({finish:null}),timeoutMs:10}),/write completion timed out/);
+ const order=[];
+ const result=await writeAndReadTrapDacChannel(target,7,2,4.52,{
+  writeChannel:async(t,d,c,v)=>order.push(['write',t,d,c,v]),
+  readChannel:async(t,d,c)=>{order.push(['read',t,d,c]);return 4.51;},
+ });
+ assert.deepEqual(order,[['write',target,7,2,4.52],['read',target,7,2]]);
+ assert.deepEqual(result,{setpoint:4.52,readback:4.51});
+ await assert.rejects(writeAndReadTrapDacChannel(target,7,2,4.52,{writeChannel:async()=>{},readChannel:async()=>{throw Error('offline');}}),/state is unverified/);
+});
+test('Trap Voltages write API uses saved mapping and endpoint, never writes during reads or simulation',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'mrtof-trap-write-'));
+ const settingsFile=join(dir,'settings.json');
+ const calls=[];
+ let release;
+ const writer=async(target,dac,channel,voltage)=>{
+  calls.push({target,dac,channel,voltage});
+  if(release)await release.promise;
+  return {setpoint:voltage,readback:voltage-0.01};
+ };
+ const create=(options={})=>createApp({settingsFile,live:true,trapDacWriter:writer,trapDacReader:async()=>{throw Error('Unexpected snapshot');},...options});
+ async function client(server){
+  const handler=server.listeners('request')[0];
+  const request=async(url,body,token)=>{
+   const response={};
+   await handler({
+    method:body===undefined?'GET':'POST',url,
+    headers:{host:'localhost',...(token?{'x-mrtof-token':token}:{}),...(body===undefined?{}:{'content-type':'application/json'})},
+    async *[Symbol.asyncIterator](){if(body!==undefined)yield JSON.stringify(body);},
+   },{
+    writeHead(status,headers){response.status=status;response.headers=headers;},
+    end(body){response.body=JSON.parse(body);},
+   });
+   return response;
+  };
+  const {body:{token}}=await request('/api/session');
+  return {request,api:(path,body)=>request('/api/'+path,body,token)};
+ }
+ const preferences={dacIP:'192.0.2.50',dacPort:'5101'};
+ const mapping=defaultTrapDacConnections();
+ const saved={devicePreferences:preferences,trapDacConnections:mapping};
+ const field={fieldId:'flat-cool-rf-dc',voltage:-13.98};
+ try{
+  await writeFile(settingsFile,JSON.stringify(saved));
+  let c=await client(create());
+  assert.equal(calls.length,0);
+  assert.equal((await c.request('/api/trap-dac/write',field)).status,403);
+  for(const body of [{...field,voltage:0.001},{...field,voltage:500},{...field,fieldId:'invalid'}]){
+   assert.equal((await c.api('trap-dac/write',body)).status,400);
+  }
+  const result=await c.api('trap-dac/write',{...field,ip:'192.0.2.99',port:1,dac:0,channel:0});
+  assert.equal(result.status,200);
+  assert.deepEqual(calls[0],{target:{ip:'192.0.2.50',port:5101},dac:7,channel:1,voltage:-13.98});
+  assert.equal(result.body.setpoint,-13.98);
+  assert.equal(result.body.readback,-13.99);
+  assert.deepEqual(JSON.parse(await readFile(settingsFile,'utf8')),saved);
+  c=await client(create({live:false}));
+  assert.deepEqual((await c.api('trap-dac/write',field)).body,{mode:'simulation'});
+  assert.equal(calls.length,1);
+  c=await client(create());
+  let complete;
+  release={promise:new Promise(r=>{complete=r;})};
+  const ongoing=c.api('trap-dac/write',field);
+  await new Promise(r=>setImmediate(r));
+  assert.equal((await c.api('trap-dac/write',field)).status,409);
+  assert.equal((await c.api('trap-dac/read',{})).status,409);
+  complete();
+  assert.equal((await ongoing).status,200);
+  release=null;
+  const unmapped=structuredClone(mapping);
+  unmapped['flat-rf-dc'].channels.cool=null;
+  await writeFile(settingsFile,JSON.stringify({...saved,trapDacConnections:unmapped}));
+  c=await client(create());
+  assert.equal((await c.api('trap-dac/write',field)).status,400);
+  assert.equal(calls.length,2);
+  await writeFile(settingsFile,JSON.stringify(saved));
+  c=await client(create({trapDacWriter:async()=>{throw Error('write may have reached device');}}));
+  const failed=await c.api('trap-dac/write',field);
+  assert.equal(failed.status,502);
+  assert.match(failed.body.error,/write may have reached device/);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('Trap Voltages readback warning uses a 15 mV tolerance',()=>{
+ for(const setpoint of [-25,0,25]){
+  assert.equal(trapReadbackDiffers(setpoint,setpoint),false);
+  for(const sign of [-1,1]){
+   assert.equal(trapReadbackDiffers(setpoint+sign*0.01,setpoint),false);
+   assert.equal(trapReadbackDiffers(setpoint+sign*0.02,setpoint),true);
+  }
+ }
+});
+test('Trap Voltages scale factor bounds and decimal voltage output',()=>{
+ assert.equal(scaleTrapVoltageText('10.25',1.5),'15.38');
+ assert.equal(scaleTrapVoltageText('-10.00',0.5),'-5.00');
+ assert.equal(scaleTrapVoltageText('10.00',0),'0.00');
+ assert.equal(scaleTrapVoltageText('10.00',2),'20.00');
+ assert.equal(scaleTrapVoltageText('10.000',1),'10.000');
+ assert.equal(scaleTrapVoltageText('',2),'');
+ for(const factor of [-0.01,2.01,NaN])assert.throws(()=>scaleTrapVoltageText('10.00',factor));
+ assert.throws(()=>scaleTrapVoltageText('200.00',2));
+ assert.throws(()=>scaleTrapVoltageText('invalid',1));
+});
+test('Trap Voltages shift adds signed hundredths within DAC bounds and preserves blank fields',()=>{
+ assert.equal(shiftTrapVoltageText('10.25',0.5),'10.75');
+ assert.equal(shiftTrapVoltageText('-10.00',-0.5),'-10.50');
+ assert.equal(shiftTrapVoltageText('-0.01',0.02),'0.01');
+ assert.equal(shiftTrapVoltageText('0.01',0.02),'0.03');
+ assert.equal(shiftTrapVoltageText('10.00',0),'10.00');
+ assert.equal(shiftTrapVoltageText('326.67',1),'327.67');
+ assert.equal(shiftTrapVoltageText('-326.68',-1),'-327.68');
+ assert.equal(shiftTrapVoltageText('',1),'');
+ for(const offset of [-1.01,1.01,0.001,NaN])assert.throws(()=>shiftTrapVoltageText('10.00',offset));
+ assert.throws(()=>shiftTrapVoltageText('327.67',0.01));
+ assert.throws(()=>shiftTrapVoltageText('-327.68',-0.01));
+ assert.throws(()=>shiftTrapVoltageText('invalid',1));
+});
+test('Trap Voltages Set All validates every channel before writing and serializes the complete batch',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'mrtof-trap-write-all-'));
+ const settingsFile=join(dir,'settings.json');
+ const mapping=defaultTrapDacConnections();
+ const preferences={dacIP:'192.0.2.50',dacPort:'5101'};
+ const saved={devicePreferences:preferences,trapDacConnections:mapping};
+ const voltages=Object.fromEntries(trapVoltageFieldIds.map((id,i)=>[id,(i-32)/100]));
+ const calls=[];
+ const events=[];
+ let release,failAt;
+ const writer=async(target,dac,channel,voltage)=>{
+  calls.push({target,dac,channel,voltage});
+  if(release)await release;
+  if(calls.length===failAt)throw Error('mock connection failure');
+  return {setpoint:voltage,readback:voltage};
+ };
+ async function client(options={}){
+  const handler=createApp({settingsFile,live:true,trapDacWriter:writer,...options}).listeners('request')[0];
+  let token;
+  async function request(url,body,authenticated=true){
+   const response={};
+   await handler({method:body===undefined?'GET':'POST',url,
+    headers:{host:'localhost','content-type':'application/json',...(authenticated&&token?{'x-mrtof-token':token}:{})},
+    async *[Symbol.asyncIterator](){if(body!==undefined)yield JSON.stringify(body);},
+   },{
+    writeHead(status,headers){response.status=status;response.headers=headers;},
+    flushHeaders(){},
+    write(chunk){events.push(JSON.parse(chunk));},
+    end(body){if(body!==undefined)response.body=JSON.parse(body);},
+   });
+   return response;
+  }
+  token=(await request('/api/session')).body.token;
+  return request;
+ }
+ const path='/api/trap-dac/write-all';
+ try{
+  await writeFile(settingsFile,JSON.stringify(saved));
+  let request=await client();
+  assert.equal((await request(path,{voltages},false)).status,403);
+  for(const invalid of [
+   {...voltages,[trapVoltageFieldIds.at(-1)]:0.001},
+   {...voltages,[trapVoltageFieldIds.at(-1)]:null},
+   {...voltages,[trapVoltageFieldIds.at(-1)]:500},
+   {...voltages,unknown:1},
+  ]){
+   assert.equal((await request(path,{voltages:invalid})).status,400);
+   assert.equal(calls.length,0);
+  }
+  let finish;
+  release=new Promise(r=>{finish=r;});
+  const pending=request(path,{voltages,progress:true});
+  await new Promise(r=>setImmediate(r));
+  assert.equal(calls.length,1);
+  assert.deepEqual(events,[{completed:0,total:64}]);
+  assert.equal((await request(path,{voltages})).status,409);
+  assert.equal((await request('/api/trap-dac/read',{})).status,409);
+  assert.equal((await request('/api/trap-dac/write',{fieldId:trapVoltageFieldIds[0],voltage:1})).status,409);
+  assert.equal((await request('/api/trap-dac-connections',{connections:mapping})).status,409);
+  assert.equal((await request('/api/device-preferences',{devicePreferences:preferences})).status,409);
+  finish();
+  const result=await pending;
+  release=null;
+  assert.equal(result.status,200);
+  assert.match(result.headers['Content-Type'],/application\/x-ndjson/);
+  assert.equal(events.at(-1).done,true);
+  const plan=trapDacReadPlan(mapping);
+  const completedEntries=plan.map(address=>({...address,setpoint:voltages[address.fieldId],readback:voltages[address.fieldId]}));
+  assert.deepEqual(events.slice(0,-1),[{completed:0,total:64},...completedEntries.map((entry,i)=>({completed:i+1,total:64,entry}))]);
+  assert.equal(events.at(-1).results.length,64);
+  assert.deepEqual(calls,plan.map(({fieldId,dac,channel})=>({target:{ip:preferences.dacIP,port:5101},dac,channel,voltage:voltages[fieldId]})));
+  for(const entry of events.at(-1).results)assert.equal(entry.setpoint,voltages[entry.fieldId]);
+  calls.length=0;
+  request=await client({live:false});
+  assert.deepEqual((await request(path,{voltages})).body,{mode:'simulation'});
+  assert.equal(calls.length,0);
+  const unmapped=structuredClone(mapping);
+  unmapped['flat-rf-dc'].channels.cool=null;
+  await writeFile(settingsFile,JSON.stringify({...saved,trapDacConnections:unmapped}));
+  request=await client();
+  assert.equal((await request(path,{voltages})).status,400);
+  assert.equal(calls.length,0);
+  assert.equal((await request(path,{voltages:{...voltages,'flat-cool-rf-dc':null}})).body.results.length,63);
+  calls.length=0;
+  await writeFile(settingsFile,JSON.stringify(saved));
+  request=await client();
+  failAt=3;
+  const failed=await request(path,{voltages});
+  assert.equal(failed.status,502);
+  assert.match(failed.body.error,/stopped after 2 of 64/);
+  assert.match(failed.body.error,/partially updated/);
+  assert.equal(calls.length,3);
+  calls.length=0;
+  events.length=0;
+  const failedStream=await request(path,{voltages,progress:true});
+  assert.equal(failedStream.status,200);
+  assert.deepEqual(events.slice(0,-1),[{completed:0,total:64},...completedEntries.slice(0,2).map((entry,i)=>({completed:i+1,total:64,entry}))]);
+  assert.match(events.at(-1).error,/stopped after 2 of 64/);
+  assert.equal(calls.length,3);
+  assert.deepEqual(JSON.parse(await readFile(settingsFile,'utf8')),saved);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+test('Trap Voltages Scale and Shift use Set All with progress and clear yellow per successful live channel',async(t)=>{
+ function control(id,value=''){
+  const handlers=new Map(),classes=new Set();
+  return {id,value,disabled:false,hidden:id==='trapSetAll'||id==='trapSetAllProgress',validity:{valid:true},
+   get valueAsNumber(){return Number(this.value);},
+   classList:{toggle(name,on){if(on)classes.add(name);else classes.delete(name);},contains:name=>classes.has(name)},
+   getAttribute:()=>id,
+   addEventListener(name,fn){handlers.set(name,fn);},
+   dispatchEvent(event){return handlers.get(event.type)?.(event);},
+   click(){return handlers.get('click')?.();},
+  };
+ }
+ const fields=trapVoltageFieldIds.map((id,i)=>control(id,(i+1).toFixed(2)));
+ const controls=Object.fromEntries(['trapRead','trapReadStatus','trapScale','trapScaleFactor','trapShift','trapShiftOffset','trapSetAll','trapSetAllProgress','trapLoadPreset','trapDefineDac'].map(id=>[id,control(id)]));
+ const panel=control('panel');
+ panel.querySelectorAll=()=>fields;
+ panel.querySelector=selector=>controls[selector.slice(1)];
+ const requests=[];
+ let mode='failure';
+ let stream;
+ const encoder=new TextEncoder();
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  if(url==='/api/session')return {ok:true,json:async()=>({token:'test'})};
+  requests.push({url,body:JSON.parse(options.body)});
+  if(mode==='failure')return {ok:false,json:async()=>({error:'mock failure'})};
+  if(mode==='simulation')return {ok:true,json:async()=>({mode})};
+  return new Response(new ReadableStream({start(controller){stream=controller;}}),{
+   headers:{'Content-Type':'application/x-ndjson'},
+  });
+ });
+ const oldWindow=globalThis.window,oldLocation=globalThis.location;
+ let firstOpen;
+ globalThis.window={addEventListener(name,handler){if(name==='hashchange')firstOpen=handler;}};
+ globalThis.location={hash:'#timing-controls'};
+ try{
+  initializeTrapDacReadback(panel);
+  const {trapScale,trapScaleFactor,trapShift,trapShiftOffset,trapSetAll,trapRead,trapReadStatus,trapSetAllProgress}=controls;
+  assert.equal(trapSetAll.hidden,true);
+  trapScaleFactor.value='0.5';
+  trapScale.click();
+  assert.equal(trapScaleFactor.value,'1.00');
+  assert.equal(trapSetAll.hidden,false);
+  assert.equal(fields[0].value,'0.50');
+  assert(fields.every(input=>input.classList.contains('trap-voltage-dirty')));
+  assert.equal(requests.length,0);
+  await trapSetAll.click();
+  assert.equal(trapSetAll.hidden,false);
+  assert(fields.every(input=>input.classList.contains('trap-voltage-dirty')));
+  assert.match(trapReadStatus.textContent,/mock failure/);
+  assert.equal(trapSetAllProgress.hidden,true);
+  mode='simulation';
+  await trapSetAll.click();
+  assert.equal(trapSetAll.hidden,false);
+  assert(fields.every(input=>input.classList.contains('trap-voltage-dirty')));
+  assert.equal(trapSetAllProgress.hidden,true);
+  mode='live';
+  let pending=trapSetAll.click();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(trapSetAllProgress.hidden,false);
+  assert.equal(trapSetAllProgress.max,64);
+  assert.equal(trapSetAllProgress.value,0);
+  const firstTwo=trapDacReadPlan(defaultTrapDacConnections()).slice(0,2).map(address=>({
+   ...address,setpoint:requests.at(-1).body.voltages[address.fieldId],
+   readback:requests.at(-1).body.voltages[address.fieldId],
+  }));
+  stream.enqueue(encoder.encode('{"completed":0,"total":64}\n'+JSON.stringify({completed:1,total:64,entry:firstTwo[0]})+'\n'));
+  await new Promise(r=>setImmediate(r));
+  assert.equal(trapSetAllProgress.value,1);
+  assert.deepEqual(fields.filter(input=>!input.classList.contains('trap-voltage-dirty')).map(input=>input.id),[firstTwo[0].fieldId]);
+  const nextLine=JSON.stringify({completed:2,total:64,entry:firstTwo[1]})+'\n';
+  stream.enqueue(encoder.encode(nextLine.slice(0,20)));
+  stream.enqueue(encoder.encode(nextLine.slice(20)));
+  await new Promise(r=>setImmediate(r));
+  assert.equal(trapSetAllProgress.value,2);
+  assert.match(trapReadStatus.textContent,/2 \/ 64.*3%/);
+  assert.deepEqual(fields.filter(input=>!input.classList.contains('trap-voltage-dirty')).map(input=>input.id),firstTwo.map(entry=>entry.fieldId));
+  stream.close();
+  await pending;
+  assert.equal(trapSetAllProgress.hidden,true);
+  assert.equal(trapSetAll.hidden,false);
+  assert.match(trapReadStatus.textContent,/ended before completion/);
+  assert.deepEqual(fields.filter(input=>!input.classList.contains('trap-voltage-dirty')).map(input=>input.id),firstTwo.map(entry=>entry.fieldId));
+  pending=trapSetAll.click();
+  await new Promise(r=>setImmediate(r));
+  const results=Object.entries(requests.at(-1).body.voltages).map(([fieldId,setpoint])=>({fieldId,setpoint,readback:setpoint}));
+  stream.enqueue(encoder.encode(JSON.stringify({completed:64,total:64})+'\n'+JSON.stringify({done:true,mode:'live',results})+'\n'));
+  stream.close();
+  await pending;
+  assert.equal(requests.at(-1).url,'/api/trap-dac/write-all');
+  assert.equal(requests.at(-1).body.progress,true);
+  assert.deepEqual(requests.at(-1).body.voltages,Object.fromEntries(fields.map(input=>[input.id,Number(input.value)])));
+  assert.equal(trapSetAll.hidden,true);
+  assert.equal(trapSetAllProgress.hidden,true);
+  assert(fields.every(input=>!input.classList.contains('trap-voltage-dirty')&&!input.disabled));
+  // Shift reveals the same Set All button independently of Scale and does
+  // not change any values if even the last entry cannot be shifted.
+  const before=fields.map(input=>input.value);
+  fields.at(-1).value='-327.68';
+  trapShiftOffset.value='-0.25';
+  trapShift.click();
+  assert.deepEqual(fields.slice(0,-1).map(input=>input.value),before.slice(0,-1));
+  assert.equal(fields.at(-1).value,'-327.68');
+  assert.equal(trapSetAll.hidden,true);
+  fields.at(-1).value=before.at(-1);
+  const priorRequests=requests.length;
+  trapShift.click();
+  assert.equal(trapShiftOffset.value,'0.00');
+  assert.deepEqual(fields.map(input=>input.value),before.map(value=>(Number(value)-0.25).toFixed(2)));
+  assert(fields.every(input=>input.classList.contains('trap-voltage-dirty')));
+  assert.equal(trapSetAll.hidden,false);
+  assert.equal(requests.length,priorRequests);
+  pending=trapSetAll.click();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(trapShift.disabled,true);
+  assert.equal(trapShiftOffset.disabled,true);
+  assert.equal(trapSetAllProgress.hidden,false);
+  const shiftedResults=Object.entries(requests.at(-1).body.voltages).map(([fieldId,setpoint])=>({fieldId,setpoint,readback:setpoint}));
+  stream.enqueue(encoder.encode(shiftedResults.map((entry,i)=>JSON.stringify({completed:i+1,total:64,entry})).join('\n')+'\n'));
+  await new Promise(r=>setImmediate(r));
+  assert.equal(trapSetAllProgress.value,64);
+  assert(fields.every(input=>!input.classList.contains('trap-voltage-dirty')));
+  assert.equal(trapSetAll.hidden,false);
+  stream.enqueue(encoder.encode(JSON.stringify({done:true,mode:'live',results:shiftedResults})+'\n'));
+  stream.close();
+  await pending;
+  assert.equal(trapSetAll.hidden,true);
+  assert.equal(trapSetAllProgress.hidden,true);
+  assert.equal(trapShift.disabled,false);
+  assert(fields.every(input=>!input.classList.contains('trap-voltage-dirty')&&!input.disabled));
+  // The first automatic read and subsequent manual reads share the bar.
+  const beforeRead=fields.map(input=>input.value);
+  globalThis.location.hash='#trap-voltages';
+  firstOpen();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(requests.at(-1).url,'/api/trap-dac/read');
+  assert.equal(requests.at(-1).body.progress,true);
+  assert.equal(trapSetAllProgress.hidden,false);
+  stream.enqueue(encoder.encode('{"completed":30,"total":60}\n'));
+  await new Promise(r=>setImmediate(r));
+  assert.equal(trapSetAllProgress.max,60);
+  assert.equal(trapSetAllProgress.value,30);
+  assert.match(trapReadStatus.textContent,/Read: 30 \/ 60.*50%/);
+  assert.deepEqual(fields.map(input=>input.value),beforeRead);
+  stream.enqueue(encoder.encode('{"error":"mock read failure"}\n'));
+  stream.close();
+  await new Promise(r=>setImmediate(r));
+  assert.equal(trapSetAllProgress.hidden,true);
+  assert.match(trapReadStatus.textContent,/mock read failure/);
+  assert.deepEqual(fields.map(input=>input.value),beforeRead);
+  pending=trapRead.click();
+  await new Promise(r=>setImmediate(r));
+  const readings=Object.fromEntries(fields.slice(0,60).map(input=>[input.id,-1.23]));
+  stream.enqueue(encoder.encode(JSON.stringify({completed:60,total:60})+'\n'+JSON.stringify({done:true,mode:'live',readings,target:{ip:'192.0.2.50',port:5001}})+'\n'));
+  stream.close();
+  await pending;
+  assert.equal(trapSetAllProgress.hidden,true);
+  assert(fields.slice(0,60).every(input=>input.value==='-1.23'&&!input.classList.contains('trap-voltage-dirty')));
+  assert.deepEqual(fields.slice(60).map(input=>input.value),beforeRead.slice(60));
+  assert.match(trapReadStatus.textContent,/60 voltage fields updated/);
+ }finally{
+  if(oldWindow===undefined)delete globalThis.window;else globalThis.window=oldWindow;
+  if(oldLocation===undefined)delete globalThis.location;else globalThis.location=oldLocation;
+ }
+});
 const referenceTicks=seed.one_shot_ticks.slice();
 referenceTicks.splice(50,2,10472054,10476054);
 test('calculator matches legacy reference with BN2 in slots 50 and 51',()=>{
@@ -50,7 +968,8 @@ test('word order, bounds, wrapping and invalid values',()=>{
 });
 test('HTTP never contacts device except explicit actions; stage/read/activate gates',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'mrtof-gates-'));
- const sent=[],mem=new Map();const server=createApp({settingsFile:join(dir,'settings.json'),live:true,transport:async(t,commands)=>{sent.push(...commands);return commands.map(c=>{const a=parseInt(c.slice(1,3),16),old=mem.get(a)||0;if(c[0]==='W')mem.set(a,parseInt(c.slice(3),16));return old;});}});
+ let verificationFailure;
+ const sent=[],mem=new Map();const server=createApp({settingsFile:join(dir,'settings.json'),live:true,transport:async(t,commands)=>{sent.push(...commands);if(commands[0][0]==='R'&&verificationFailure==='timeout')throw Error('read timeout');return commands.map(c=>{const a=parseInt(c.slice(1,3),16),old=mem.get(a)||0;if(c[0]==='W')mem.set(a,parseInt(c.slice(3),16));return c==='R00\r\n'&&verificationFailure==='mismatch'?old^1:old;});}});
  const port=await listen(server),base=`http://127.0.0.1:${port}`;
  try{
   const {token}=await(await fetch(base+'/api/session')).json();for(const path of ['/','/app.js','/calculator.js','/seed.json'])assert.equal((await fetch(base+path)).status,200);assert.deepEqual(sent,[]);
@@ -92,6 +1011,23 @@ test('HTTP never contacts device except explicit actions; stage/read/activate ga
   assert.equal((await post('activate',{id:read.id,confirm:'ACTIVATE',ip:'127.0.0.2'})).status,400);
   assert.equal((await post('activate',{id:read.id,confirm:'ACTIVATE'})).status,200);assert.equal(sent.at(-1),'Z00\r\n');
   assert.equal((await post('activate',{id:read.id,confirm:'ACTIVATE'})).status,400);
+  sent.length=0;
+  const auto=await post('stage',{ticks:candidate.ticks,parameters,ack:true,verifyReadback:true});
+  assert.equal(auto.status,200);
+  assert.equal(auto.verified,true);
+  assert.equal(sent.length,256);
+  assert(sent.slice(0,128).every(c=>c[0]==='W'));
+  assert.deepEqual(sent.slice(128),sent.slice(0,128).map(c=>`R${c.slice(1,3)}\r\n`));
+  assert.equal((await post('activate',{id:auto.id,confirm:'ACTIVATE'})).status,200);
+
+  for(const failure of ['mismatch','timeout']){
+   verificationFailure=failure;
+   const unverified=await post('stage',{ticks:candidate.ticks,parameters,ack:true,verifyReadback:true});
+   assert.equal(unverified.status,200);
+   assert.equal(unverified.verified,false);
+   assert.match(unverified.verificationError,failure==='mismatch'?/register 00/:/timeout/);
+   assert.equal((await post('activate',{id:unverified.id,confirm:'ACTIVATE'})).status,400);
+  }
  }finally{await close(server);await rm(dir,{recursive:true});}
 });
 test('TCP buffers fragmented CR replies, handles old write values',async()=>{
@@ -102,7 +1038,7 @@ for(const [label,respond]of [['malformed',s=>s.end('oops\r')],['EOF',s=>s.end()]
  const sockets=[];const server=net.createServer(s=>{sockets.push(s);s.on('data',()=>respond(s));});const port=await listen(server);try{await assert.rejects(exchange({ip:'127.0.0.1',port},['R00\r\n'],{timeout:40}),error=>{assert.equal(error.details.target.port,port);assert.equal(error.details.connected,true);assert.equal(error.details.command,'R00');assert.equal(error.details.completed,0);assert.equal(error.code,{malformed:'INVALID_REPLY',EOF:'DEVICE_EOF',timeout:'DEVICE_TIMEOUT'}[label]);return true;});}finally{sockets.forEach(s=>s.destroy());await close(server);}
 });
 test('partial upload invalidates activation and does not retry',async()=>{
- let calls=0;const server=createApp({live:true,transport:async()=>{calls++;throw Error('partial write');}});const port=await listen(server);try{const base=`http://127.0.0.1:${port}`,{token}=await(await fetch(base+'/api/session')).json();const r=await fetch(base+'/api/stage',{method:'POST',headers:{'Content-Type':'application/json','X-MRTOF-Token':token},body:JSON.stringify({ip:'127.0.0.1',port:4001,ticks:seed.one_shot_ticks,ack:true})});assert.equal(r.status,400);assert.equal(calls,1);}finally{await close(server);}
+ let calls=0;const server=createApp({live:true,transport:async()=>{calls++;throw Error('partial write');}});const port=await listen(server);try{const base=`http://127.0.0.1:${port}`,{token}=await(await fetch(base+'/api/session')).json();const r=await fetch(base+'/api/stage',{method:'POST',headers:{'Content-Type':'application/json','X-MRTOF-Token':token},body:JSON.stringify({ip:'127.0.0.1',port:4001,ticks:seed.one_shot_ticks,ack:true,verifyReadback:true})});assert.equal(r.status,400);assert.equal(calls,1);}finally{await close(server);}
 });
 test('ported server calculates named timings without device traffic and saves parameters',async()=>{
  const {mkdtemp,rm}=await import('node:fs/promises');const {tmpdir}=await import('node:os');const {join}=await import('node:path');const dir=await mkdtemp(join(tmpdir(),'mrtof-test-'));const file=join(dir,'settings.json');let calls=0;const server=createApp({settingsFile:file,live:true,transport:async()=>{calls++;throw Error('Unexpected device access');}});const port=await listen(server);try{const base=`http://127.0.0.1:${port}`,{token}=await(await fetch(base+'/api/session')).json();const initial=await(await fetch(base+'/api/parameters')).json();assert.deepEqual(initial.ticks,referenceTicks);assert.equal(initial.timings.Period,80000);const parameters={...seed.parameters,FT1DTW:11};for(const path of ['calculate','save']){const r=await fetch(base+'/api/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-MRTOF-Token':token},body:JSON.stringify({parameters})});assert.equal(r.status,200);const data=await r.json();assert.deepEqual(data.ticks,calculate(parameters));}assert.deepEqual(JSON.parse(await readFile(file)).parameters,parameters);assert.equal(calls,0);const r=await fetch(base+'/api/calculate',{method:'POST',headers:{'Content-Type':'application/json','X-MRTOF-Token':token},body:JSON.stringify({parameters:{M_Period:1}})});assert.equal(r.status,400);}finally{await close(server);await rm(dir,{recursive:true});}
@@ -455,6 +1391,101 @@ test('KEK temperature history starts at server startup without a voltage page re
   assert.deepEqual((await history('?'+query)).samples,[]);
  }finally{
   await Promise.all([close(server),close(crate)]);
+  await rm(dir,{recursive:true});
+ }
+});
+
+test('KEK voltage Enter API sends one signed write and reads back the same channel after 500 ms',async()=>{
+ const frames=[];
+ const crate=net.createServer(socket=>{
+  let frame=Buffer.alloc(0);
+  socket.on('data',chunk=>{
+   frame=Buffer.concat([frame,chunk]);
+   if(frame.length<(frame[0]===0x57?7:4))return;
+   frames.push({frame,time:performance.now()});
+   if(frame[0]===0x57){
+    socket.end();
+   }else{
+    const reading=Buffer.alloc(4);
+    reading.writeInt32BE(-312149);
+    socket.end(reading);
+   }
+  });
+ });
+ const cratePort=await listen(crate);
+ const liveServer=createApp({live:true});
+ const simulationServer=createApp();
+ try{
+  for(const [server,live] of [[simulationServer,false],[liveServer,true]]){
+   const base='http://127.0.0.1:'+await listen(server);
+   const {token}=await(await fetch(base+'/api/session')).json();
+   const post=(channel,voltage)=>fetch(base+'/api/hv/write',{
+    method:'POST',
+    headers:{'Content-Type':'application/json','X-MRTOF-Token':token},
+    body:JSON.stringify({ip:'127.0.0.1',port:cratePort,channel,voltage}),
+   });
+   assert.equal((await post('unknown',0)).status,400);
+   assert.equal((await post('injOpen',21475)).status,400);
+   assert.equal((await post('injOpen',null)).status,400);
+   assert.equal(frames.length,0);
+   const response=await post('injOpen',-1460.0022);
+   assert.equal(response.status,200);
+   const result=await response.json();
+   if(!live){
+    assert.deepEqual(result,{mode:'simulation'});
+    assert.equal(frames.length,0);
+    continue;
+   }
+   assert.equal(frames.length,2);
+   assert.equal(frames[0].frame[0],0x57);
+   assert.equal(frames[0].frame.readUInt16BE(1),0);
+   assert.equal(frames[0].frame.readInt32BE(3),-146000220);
+   assert.deepEqual([...frames[1].frame],[0x52,0x56,0,0]);
+   assert.ok(frames[1].time-frames[0].time>=499);
+   assert.equal(result.channel,'injOpen');
+   assert.equal(result.voltageV.toFixed(4),'-1460.0020');
+  }
+ }finally{
+  await Promise.all([close(liveServer),close(simulationServer),close(crate)]);
+ }
+});
+
+test('MRTOF presets persist all crate fields separately and load without writing voltages',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'mrtof-hv-presets-'));
+ const settingsFile=join(dir,'settings.json');
+ const trapPresetsFile=join(dir,'trap-presets.json');
+ const mrtofPresetsFile=join(dir,'mrtof-presets.json');
+ const fields=['injOpen','inj0','inj1','inj2','drift','lens','ej6','ej5','ej4','ej3','ej2','ej1','ej0','ejOpen','spare1','spare2'];
+ const voltages=Object.fromEntries(fields.map((name,index)=>[name,index===0?-1460.0022:index===15?null:0]));
+ const preset={name:'Reference',description:'MRTOF reference voltages',voltages};
+ async function request(server,method,url,body,token){
+  const result={};
+  await server.listeners('request')[0]({
+   method,url,headers:{host:'localhost','x-mrtof-token':token,'content-type':'application/json'},
+   async *[Symbol.asyncIterator](){if(body!==undefined)yield JSON.stringify(body);},
+  },{
+   writeHead(status){result.status=status;},
+   end(data){result.body=JSON.parse(data);},
+  });
+  return result;
+ }
+ const newApp=()=>createApp({live:true,settingsFile,trapPresetsFile,mrtofPresetsFile});
+ try{
+  let server=newApp();
+  let {body:{token}}=await request(server,'GET','/api/session');
+  const api=(method,path,body)=>request(server,method,'/api/mrtof-presets'+path,body,token);
+  assert.equal((await api('POST','',{...preset,voltages:{...voltages,unknown:1}})).status,400);
+  const saved=await api('POST','',preset);
+  assert.equal(saved.status,201);
+  const {id}=saved.body.preset;
+  server=newApp();
+  ({body:{token}}=await request(server,'GET','/api/session'));
+  assert.deepEqual((await api('GET','')).body.presets,[saved.body.preset]);
+  assert.deepEqual((await request(server,'GET','/api/trap-presets',undefined,token)).body.presets,[]);
+  assert.deepEqual((await api('POST','/load',{id})).body.preset,{id,...preset});
+  assert.equal((await api('POST','/delete',{id,confirm:false})).status,400);
+  assert.deepEqual((await api('POST','/delete',{id,confirm:true})).body.presets,[]);
+ }finally{
   await rm(dir,{recursive:true});
  }
 });

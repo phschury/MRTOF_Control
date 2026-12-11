@@ -8,6 +8,49 @@ MRTOF_LIVE=0 npm --prefix mrtof-web start
 
 On the Pi, the beta uses the first assigned wired IPv4 address at startup and tries port 80. It retries on port 8081 if port 80 is busy or the process lacks permission to bind it. Open the URL printed at startup. If the wired interface has no IPv4 address, the app uses `127.0.0.1`. Set `HOST` to override the address or `PORT` to require a specific port. For a systemd beta service, set `MRTOF_LIVE=0`, order the service after `network-online.target`, and grant `CAP_NET_BIND_SERVICE` to the service user for port 80. Restart the service if the Pi's wired IP changes. Saved web app settings are local to each checkout.
 
+## Data server folder and Raspberry Pi NAS setup
+
+Open **Preferences → Data server → Browse on Node server**. On a local deployment, choose a folder accessible to the account running Node. On a Raspberry Pi, choose the NAS share from the **Location** menu and browse to the data subfolder. The browser displays the filesystem source and whether Node can write to the selected directory. Choose **Use this folder**, then **Save mount point**. The pathname is always on the Node host.
+
+On Linux and macOS, saving the preference also records the filesystem source, type, and mount target. Before writing a PNG, Node checks that the selected directory is still on that filesystem. If the NAS disappears and leaves a writable local directory behind, Node rejects the write. Re-save mount paths configured before this feature to record their filesystem identity.
+
+### Enable Connect NAS in Preferences
+
+On the Pi, install the helper as a root-owned executable outside the checkout. This is a one-time administrator step. Use the actual Linux account running Node in place of `mrtof`.
+
+```sh
+sudo apt install cifs-utils
+sudo install -o root -g root -m 0755 ConnectNAS/connect_nas.py /usr/local/sbin/mrtof-connect-nas
+sudo visudo -f /etc/sudoers.d/mrtof-connect-nas
+```
+
+Add this exact command permission to the sudoers file:
+
+```sudoers
+mrtof ALL=(root) NOPASSWD: /usr/local/sbin/mrtof-connect-nas --web
+```
+
+Set `MRTOF_NAS_ADMIN_PORT=8082` in the Node service environment and restart it. Node creates an additional listener on `127.0.0.1` for NAS setup. From your computer, forward that port over SSH:
+
+```sh
+ssh -N -L 8082:127.0.0.1:8082 your-pi-login@raspberrypi.local
+```
+
+Open [the forwarded control page](http://127.0.0.1:8082/#preferences), click **Connect NAS**, and enter the SMB share, username, password, and optional domain. After mounting, the folder browser opens at `/mnt/mrtof-data`. Select the run folder and save it. Keep the setup listener private to the SSH tunnel. The normal control port continues to serve the existing interface without accepting NAS credentials.
+
+The helper receives credentials over standard input and stores them in a root-only credentials file on the Pi. It configures a single mount and preserves existing setups. An administrator can use the terminal workflow below to inspect an existing mount or update its credentials.
+
+### Set up an SMB share from the Pi terminal
+
+The [ConnectNAS helper](ConnectNAS/connect_nas.py) configures one systemd automount at `/mnt/mrtof-data`. Run it in an interactive terminal on the Pi, locally or over SSH. Use the Linux account that runs the Node service and a NAS account with write access to the intended data folder.
+
+```sh
+sudo apt install cifs-utils
+sudo /usr/bin/python3 ConnectNAS/connect_nas.py //nas.example.org/data --node-user mrtof
+```
+
+The helper prompts for the NAS username, password, and optional domain. It stores them in the root-only file `/etc/mrtof-nas.credentials`, creates the systemd mount and automount units, and attempts the initial mount. Subsequent boots activate the automount, and browsing the share in Preferences triggers it on demand. Node continues to run as its regular service user. If the initial mount fails, inspect the mount unit with `systemctl status "$(systemd-escape --path --suffix=mount /mnt/mrtof-data)"`. The helper preserves existing configurations, so edit the existing credentials or unit as an administrator before retrying the mount.
+
 ## Local development materials
 
 Working directory: /Users/phschury/Documents/Codex/MRTOF-Timing-Controller

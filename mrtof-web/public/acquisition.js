@@ -1,3 +1,47 @@
+import {mcsStartUnitNs,relativePositionLimits} from './acquisition-numbers.js';
+
+export const memoHeaderLimits = { lines: 6, charactersPerLine: 60 };
+
+export function memoHeader(memo) {
+  const { lines: limit, charactersPerLine } = memoHeaderLimits;
+  const linePattern = new RegExp('.{1,' + charactersPerLine + '}', 'g');
+  const text = memo.trim().replace(/\r\n?/g, '\n');
+  const lines = text ? text.split('\n').flatMap(line => line.match(linePattern) ?? ['']) : [];
+  let warning = '';
+  if (/[^ -~\r\n]/.test(memo)) {
+    warning = 'Use printable ASCII in Memo. Remove tabs, emoji, or accented characters.';
+  } else if (lines.length > limit) {
+    warning = 'Memo uses ' + lines.length + ' header lines after wrapping. Shorten it to ' + limit + ' lines.';
+  }
+  return { lines, warning };
+}
+
+export function mcsHeaderCommands(path, header, memo) {
+  const {tag0Eject,tag1Eject,cycleUs,reference,analyte}=header??{};
+  if (typeof memo !== 'string' || ![tag0Eject,tag1Eject,cycleUs,
+    reference?.flightTime,reference?.mass,reference?.relativeTof,reference?.b,
+    analyte?.flightTime,analyte?.mass,analyte?.relativeTof,analyte?.b].every(Number.isFinite) || cycleUs <= 0) {
+    throw Error('Complete the timing and mass values for the .lst header.');
+  }
+  const {lines, warning} = memoHeader(memo);
+  if (warning) throw Error(warning);
+  const comments = [
+    path,
+    'TP:' + [tag0Eject,tag1Eject,Math.min(tag0Eject,tag1Eject)].map(value=>value.toFixed(3)).join(','),
+    `R:${reference.flightTime.toFixed(3)},${reference.mass.toFixed(6)},T:${analyte.flightTime.toFixed(3)},${analyte.mass.toFixed(6)}, P:${cycleUs}`,
+    'arbraxbxsr: ' + [reference.relativeTof,reference.b,analyte.relativeTof,analyte.b,0].map(value=>value.toFixed(5)).join(', '),
+    'Molecule: ',
+    'noMF',
+    ...lines,
+  ];
+  if (comments.some(line => /[^ -~]/.test(line))) throw Error('Use printable ASCII in the run comments.');
+  const longLine=comments.findIndex(line=>line.length>memoHeaderLimits.charactersPerLine);
+  if(longLine>=0)throw Error(`cmline${longLine+1} exceeds the ${memoHeaderLimits.charactersPerLine}-character MCS header limit.`);
+  // MPANT supplies cmline0. Fill unused Memo slots to clear the previous run's comments.
+  return Array.from({length: 6 + memoHeaderLimits.lines}, (_, index) =>
+    `cmline${index + 1}=${comments[index] ?? ''}`);
+}
+
 // NUBASE2020 fixed-width columns and mass conversion from calcme2/render.js.
 const kevPerU = 931494.10372;
 const electronMassU = 510.99895069 / kevPerU;
@@ -44,44 +88,57 @@ export function lookupIon(entries, formula, charge) {
   return { neutral, ion, massToCharge: ion / charge, estimated };
 }
 
-// Formula Node from set a+bi mass MCS fpga ame2012 kiss.vi. Times are in µs.
+// Times are in µs.
 export function calculateAcquisition({
-  laps, referenceLaps, referenceTime, referenceA, referenceB, t0, blind,
-  shift, unknownIon, referenceIon, unknownCharge, referenceCharge, binWidth, histogramWidth,
+  laps, noLapTime, unknownPosition, referencePosition, bValue, t0, blind,
+  globalIon, unknownIon, referenceIon, unknownCharge, referenceCharge, binWidth, histogramWidth,
 }) {
-  if (![laps, referenceLaps, referenceTime, referenceA, referenceB, t0, blind,
-    shift, binWidth, histogramWidth].every(Number.isFinite)) {
+  if (![laps, noLapTime, bValue, t0, blind, binWidth, histogramWidth].every(Number.isFinite)) {
     throw new Error('Complete all numeric setup fields.');
   }
-  if ([laps, referenceLaps].some(value => !Number.isSafeInteger(value) || value < 0) ||
-    referenceB <= 0 || blind < 0 || binWidth <= 0 ||
+  const { min, max } = relativePositionLimits;
+  if (![unknownPosition, referencePosition].every(value => Number.isFinite(value) && value >= min && value <= max)) {
+    throw new Error(`Relative Position must be between ${min} and ${max} for Analyte and Reference.`);
+  }
+  if (!Number.isSafeInteger(laps) || laps < 0 ||
+    bValue <= 0 || blind < 0 || binWidth <= 0 ||
     !Number.isSafeInteger(histogramWidth) || histogramWidth < 1) {
-    throw new Error('Use nonnegative whole lap counts, positive b and histogram settings, and a nonnegative blind time.');
+    throw new Error('Use nonnegative whole lap counts, positive b and histogram settings, and a nonnegative window edge margin.');
   }
 
   const ratio = Math.sqrt(unknownIon.massToCharge / referenceIon.massToCharge);
-  const unknownB = referenceB * ratio;
-  const startResidual = referenceTime - t0 - referenceA - referenceLaps * referenceB;
-  const referenceAtLaps = referenceA + referenceB * laps + startResidual;
-  const unknownTime = ratio * referenceAtLaps + t0;
-  const unknownA = unknownTime - t0 - laps * unknownB - startResidual - shift;
+  const referenceScale = Math.sqrt(referenceIon.massToCharge / globalIon.massToCharge);
+  const unknownScale = Math.sqrt(unknownIon.massToCharge / globalIon.massToCharge);
+  const referenceB = bValue * referenceScale;
+  const unknownB = bValue * unknownScale;
+  const referenceFlightTime = noLapTime * referenceScale + laps * referenceB;
+  const unknownTime = noLapTime * unknownScale + laps * unknownB;
+  const referenceAtLaps = referenceFlightTime - t0;
   const factor = referenceAtLaps / Math.sqrt(referenceIon.massToCharge);
-  if (factor <= 0 || 2 * blind >= Math.min(unknownB, referenceB)) {
-    throw new Error('The reference flight time and both blind-time windows must be positive.');
+  if (factor <= 0) {
+    throw new Error('Use a positive reference flight time after subtracting t₀.');
   }
+  const edgeMarginLimit = Math.min(unknownB, referenceB) / 2;
+  const edgeMarginAdjusted = blind >= edgeMarginLimit;
+  const effectiveEdgeMargin = edgeMarginAdjusted ? Math.max(0, edgeMarginLimit - 0.5) : blind;
 
-  const referenceOffset = referenceA + laps * referenceB;
-  const unknownOffset = unknownA + laps * unknownB;
-  const refLow = referenceOffset + blind;
-  const refHigh = referenceOffset + referenceB - blind;
-  const unknownLow = unknownOffset + blind;
-  const unknownHigh = unknownOffset + unknownB - blind;
+  const referenceRelativeTof = referenceB * referencePosition;
+  const unknownRelativeTof = unknownB * unknownPosition;
+  const referenceOffset = referenceFlightTime - referenceRelativeTof;
+  const unknownOffset = unknownTime - unknownRelativeTof;
+  const refLow = referenceOffset + effectiveEdgeMargin;
+  const refHigh = referenceOffset + referenceB - effectiveEdgeMargin;
+  const unknownLow = unknownOffset + effectiveEdgeMargin;
+  const unknownHigh = unknownOffset + unknownB - effectiveEdgeMargin;
   const window = Math.max(refHigh, unknownHigh) - Math.min(referenceOffset, unknownOffset);
   const binUs = binWidth / 1000;
   const lowerOffset = Math.min(referenceOffset, unknownOffset);
+  const firstBinUs = Math.floor(lowerOffset * 1000 / mcsStartUnitNs) * mcsStartUnitNs / 1000;
+  const lastBinUs = firstBinUs + (histogramWidth - 1) * binUs;
+  const massToChargeAt = tof => firstBinUs >= 0 && tof >= t0 ? ((tof - t0) / factor) ** 2 : null;
 
   return {
-    ratio, unknownA, unknownB, referenceAtLaps, unknownTime, factor,
+    ratio, unknownB, referenceB, unknownRelativeTof, referenceRelativeTof, referenceAtLaps, referenceFlightTime, unknownTime, factor,
     referenceOffset, unknownOffset, refLow, refHigh, unknownLow, unknownHigh,
     refMassLow: referenceCharge * (refLow / factor) ** 2,
     refMassHigh: referenceCharge * (refHigh / factor) ** 2,
@@ -89,5 +146,7 @@ export function calculateAcquisition({
     unknownMassHigh: unknownCharge * (unknownHigh / factor) ** 2,
     centerMass: unknownCharge * (((unknownHigh + unknownLow) / 2) / factor) ** 2,
     lowerOffset, window, windowBins: Math.ceil(window / binUs), histogramSpan: histogramWidth * binUs,
+    lowestMassToCharge: massToChargeAt(firstBinUs), highestMassToCharge: massToChargeAt(lastBinUs),
+    edgeMarginLimit, edgeMarginAdjusted, effectiveEdgeMargin,
   };
 }

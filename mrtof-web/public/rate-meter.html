@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Rate meter</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/vendor/plotly/plotly-basic.min.js" defer></script>
+  <script type="module" src="/mcs-spectrum.js"></script>
+</head>
+<body class="mcs-detached-rate">
+  <main class="mcs-plot-panel">
+    <div class="mcs-rate-heading">
+      <p id="mcsLatestRateRead" class="mcs-latest-rate-read">Waiting for a rate read…</p>
+    </div>
+    <div id="mcsRatePlot" aria-label="MCS event rate history. Shift-click or right-click plot or vertical axes for options." tabindex="0" aria-haspopup="menu"></div>
+    <div id="mcsRateMenu" class="mcs-context-menu" role="menu" aria-label="Rate history" hidden>
+      <button id="mcsDownloadRateHistory" type="button" role="menuitem" data-rate-region="plot">Download data (CSV)</button>
+      <button id="mcsClearHistory" type="button" role="menuitem" data-rate-region="plot">Clear history</button>
+      <button type="button" role="menuitemradio" data-rate-region="left" data-rate-metric="rate" aria-checked="true" hidden>Rate</button>
+      <button type="button" role="menuitemradio" data-rate-region="left" data-rate-metric="temperature" aria-checked="false" hidden>Temperature</button>
+      <button type="button" role="menuitemradio" data-rate-region="right" data-rate-metric="centroid" aria-checked="true" hidden>Centroid Drift</button>
+      <button type="button" role="menuitemradio" data-rate-region="right" data-rate-metric="fit" aria-checked="false" hidden>Fit Drift</button>
+      <button type="button" role="menuitemradio" data-rate-region="right" data-rate-metric="skewness" aria-checked="false" hidden>Skewness</button>
+      <button type="button" role="menuitemradio" data-rate-region="right" data-rate-metric="fwhm" aria-checked="false" hidden>FWHM</button>
+      <button type="button" role="menuitemradio" data-rate-region="right" data-rate-metric="mrp" aria-checked="false" hidden>MRP</button>
+    </div>
+    <p id="mcsRateStatus" class="mcs-hidden-status" role="status">Waiting for two spectrum reads…</p>
+  </main>
+</body>
+</html>

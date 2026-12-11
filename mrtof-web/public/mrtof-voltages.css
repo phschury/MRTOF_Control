@@ -90,12 +90,23 @@
   bottom: 2px;
   width: 20%;
   display: grid;
-  grid-template-columns: 65% 1fr;
+  grid-template-columns: 65% minmax(0, 1fr);
   align-items: center;
   gap: .3rem;
 }
 
 .hv-electrode-field span { color: #596575; }
+
+/* Fit the temperature and its unit to the actual available grid-cell width. */
+.hv-temperature-cell {
+  display: block;
+  min-width: 0;
+  container-type: inline-size;
+}
+.hv-temperature-value {
+  white-space: nowrap;
+  font-size: min(1em, 22cqw);
+}
 
 [data-page="mrtof-voltages"] .hv-electrode-field input {
   margin: 0;

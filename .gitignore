@@ -5,3 +5,11 @@
 /references/
 /mrtof-web/settings.json
 node_modules/
+
+/mrtof-web/trap-presets.json
+/mrtof-web/trap-presets.json.*.tmp
+
+/mrtof-web/mrtof-presets.json
+/mrtof-web/mrtof-presets.json.*.tmp
+
+/mrtof-web/build/

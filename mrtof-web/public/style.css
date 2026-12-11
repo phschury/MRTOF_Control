@@ -68,10 +68,6 @@ img {
   color: #526173;
 }
 
-#configureMF {
-  margin: 0 5px 8px auto;
-}
-
 #massFilterDialog {
   color: inherit;
   border: 1px solid #a7c8f2;
@@ -157,6 +153,38 @@ body{margin:18px;color:#172839;background:#f6f8fb}main{max-width:1600px;margin:a
 
 #readError{background:#fff0ef;color:#8d1717;border:1px solid #cf6c65;padding:10px}#readStatus{font-weight:600}#status[data-error="true"]{color:#8d1717;background:#fff0ef}
 
+.flex-row > .chart-panel,
+.flex-row > .fpga-timing-panel {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.fpga-timing-scroll {
+  overflow-x: auto;
+}
+.fpga-timing-table {
+  width: max-content;
+  min-width: 100%;
+  border-spacing: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.fpga-timing-table tbody th,
+.fpga-timing-table tbody td {
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: white;
+  text-align: right;
+}
+.fpga-timing-table tbody th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: #c9dfff;
+  box-shadow: 4px 0 #c9dfff;
+  text-align: left;
+}
+
 .chart-panel {
   --phase-accumulate: #008000;
   --phase-cool: #ee82ee;
@@ -194,6 +222,25 @@ body{margin:18px;color:#172839;background:#f6f8fb}main{max-width:1600px;margin:a
 
 #durations input.unrecovered{border-style:dashed}
 input.pending-write{background-color:#fff19a}
+
+.timing-plot-frame {
+  position: relative;
+}
+
+.lpt-roles {
+  position: absolute;
+  left: 0;
+  width: 110px;
+  pointer-events: none;
+}
+
+.lpt-roles select {
+  position: absolute;
+  left: 0;
+  max-width: 100%;
+  transform: translateY(-50%);
+  pointer-events: auto;
+}
 
 #chart {
   width: 100%;
@@ -295,6 +342,10 @@ input.pending-write{background-color:#fff19a}
   font-weight: 600;
 }
 
+.tag-timings caption select {
+  margin-inline-start: 6px;
+}
+
 .tag-timings th[scope='row'] {
   text-align: right;
   white-space: nowrap;
@@ -309,12 +360,183 @@ input.pending-write{background-color:#fff19a}
   width: 100%;
 }
 
+/* One viewport-sized shell for every current and future control tab.
+   The header never participates in the control-page scroll. */
+body {
+  margin: 0;
+  padding: 18px;
+  box-sizing: border-box;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+.system-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.system-header {
+  flex: 0 0 auto;
+  min-width: 0;
+  position: relative;
+  z-index: 1;
+  background: #f6f8fb;
+}
+.system-header h1 { margin-top: 0; }
+.system-content {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+@media (max-width: 600px) {
+  body { padding: 5px; }
+}
+
+/* Shared MCS plot sits outside the tab pages so switching tabs never hides it. */
+.mcs-spectrum-panel {
+  margin: 0 5px 12px;
+  padding: 8px 12px;
+  border: 1px solid #a7b8cc;
+  border-radius: 6px;
+  background: #fff;
+}
+.mcs-spectrum-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+}
+.mcs-spectrum-heading h2 { margin: 0; font-size: 18px; }
+.mcs-spectrum-heading label { font-size: 13px; }
+.mcs-spectrum-heading select { margin-left: 4px; }
+#mcsReadNow { width: auto; padding: 5px 9px; }
+.mcs-acquisition-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: auto;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.mcs-acquisition-light {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #687587;
+}
+.mcs-acquisition-status[data-state="running"] .mcs-acquisition-light { background: #168144; }
+.mcs-acquisition-status[data-state="stopped"] .mcs-acquisition-light { background: #c52c38; }
+/* Keep status updates accessible without taking up plot space. */
+.mcs-hidden-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.mcs-plot-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.mcs-plot-panel { min-width: 0; position: relative; }
+.mcs-print-plot { display: none; }
+
+@media print {
+  body:has(> .mcs-print-plot) { margin: 0; background: white; }
+  body:has(> .mcs-print-plot) > :not(.mcs-print-plot) { display: none !important; }
+  .mcs-print-plot { display: block; break-inside: avoid; color: black; }
+  .mcs-print-plot h1 { font-size: 16pt; margin: 0 0 8pt; }
+  .mcs-print-plot img { display: block; width: 100%; height: auto; max-height: 230mm; object-fit: contain; }
+}
+
+.mcs-context-menu {
+  position: absolute;
+  z-index: 20;
+  padding: 4px;
+  border: 1px solid #a7b8cc;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 3px 10px #17283926;
+}
+.mcs-context-menu[hidden] { display: none; }
+.mcs-context-menu button {
+  width: auto;
+  white-space: nowrap;
+  border-radius: 3px;
+  padding: 6px 10px;
+  text-align: left;
+}
+.mcs-plot-title { margin: 4px 0 0 8px; font-size: 14px; font-weight: 600; }
+.mcs-rate-heading { display: flex; align-items: baseline; gap: 12px; padding: 4px 0 0 8px; }
+.mcs-rate-heading .mcs-plot-title, .mcs-latest-rate-read { margin: 0; }
+.mcs-rate-heading .mcs-plot-title { flex: none; }
+.mcs-latest-rate-read { margin-left: auto; text-align: right; font-size: 12px; color: #43576c; font-variant-numeric: tabular-nums; }
+#mcsSpectrumPlot, #mcsRatePlot { width: 100%; min-width: 0; height: 250px; }
+:is(.mcs-detached-rate, .mcs-detached-spectrum) { padding: 0; }
+:is(.mcs-detached-rate, .mcs-detached-spectrum) main { max-width: none; }
+.mcs-detached-rate main { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+/* Match the Rate meter's 66px left Plotly margin. */
+.mcs-detached-rate .mcs-rate-heading { padding: 8px 8px 8px 66px; }
+.mcs-detached-rate .mcs-latest-rate-read { margin-left: 0; text-align: left; }
+.mcs-detached-rate #mcsRatePlot { height: 100%; }
+.mcs-detached-spectrum #mcsSpectrumPlot { height: 100dvh; }
+/* The 36px Plotly top margin is reserved for these toolbars.
+   Override the application's global 160px button width only here. */
+:is(#mcsSpectrumPlot, #mcsRatePlot) .modebar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  top: 2px;
+  right: 8px;
+  left: 0;
+  gap: 4px;
+}
+:is(#mcsSpectrumPlot, #mcsRatePlot) .modebar-group {
+  display: flex;
+  align-items: center;
+  float: none;
+  padding-left: 0;
+}
+:is(#mcsSpectrumPlot, #mcsRatePlot) .modebar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  min-width: 0;
+  height: 24px;
+  padding: 3px 4px;
+  border-radius: 3px;
+  flex: 0 0 24px;
+}
+@media (min-width: 701px) and (max-height: 620px) {
+  #mcsSpectrumPlot, #mcsRatePlot { height: clamp(120px, calc(100dvh - 350px), 250px); }
+}
+@media (max-width: 700px) {
+  .system-header h1 { font-size: clamp(18px, 4vw, 28px); margin-bottom: 8px; }
+  .mcs-plot-grid { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  #mcsSpectrumPlot, #mcsRatePlot { height: clamp(120px, calc((100dvh - 275px) / 2), 250px); }
+}
+
 .system-tabs {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
   gap: 3px;
   padding-inline: 5px;
+}
+
+@media (max-width: 700px) {
+  .system-tabs { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
+  .system-tabs a { flex: none; }
 }
 
 .system-tabs a {
@@ -342,9 +564,573 @@ input.pending-write{background-color:#fff19a}
   background: #faf9f5;
 }
 
+/* Match the near-white PNG boundary (mean RGB 252, 252, 252). */
+.system-page[data-page="trap-voltages"],
+.system-tabs a[href="#trap-voltages"][aria-current="page"] {
+  background-color: #fcfcfc;
+}
+
+.system-tabs a[href="#trap-voltages"][aria-current="page"] {
+  border-bottom-color: #fcfcfc;
+}
+
+.trap-toolbar,
+.trap-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.trap-toolbar {
+  justify-content: space-between;
+}
+
+/* Scale is anchored to the actual heading text, not the toolbar edge. */
+.trap-title-controls {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-block: 0.6rem;
+}
+
+.trap-title-controls h2 {
+  margin: 0;
+  white-space: nowrap;
+}
+
+.trap-scale-controls {
+  display: grid;
+  width: 4.8rem;
+  gap: 4px;
+}
+
+.trap-scale-controls input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  border: 1px solid #aebccc;
+  border-radius: 0.25rem;
+  padding: 0.2rem 0.3rem;
+  color: inherit;
+  background: #fff;
+  font: inherit;
+  text-align: center;
+}
+
+#trapSetAll {
+  white-space: nowrap;
+}
+
+.trap-actions button {
+  width: auto;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.35rem;
+  background: white;
+  color: inherit;
+  font: inherit;
+}
+
+.trap-actions button:enabled:hover {
+  background: #f1f5f9;
+}
+
+.trap-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.trap-footer-status {
+  flex: 1;
+  min-width: 0;
+}
+
+.trap-footer-status .note {
+  margin: 0.35rem 0;
+  overflow-wrap: anywhere;
+}
+
+.trap-read-status {
+  position: relative;
+}
+
+#trapSetAllProgress {
+  appearance: none;
+  -webkit-appearance: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0.25rem;
+  background: #e7edf3;
+  overflow: hidden;
+}
+
+#trapSetAllProgress::-webkit-progress-bar {
+  background: #e7edf3;
+  border-radius: 0.25rem;
+}
+
+#trapSetAllProgress::-webkit-progress-value {
+  background: #b6d5f3;
+}
+
+#trapSetAllProgress::-moz-progress-bar {
+  background: #b6d5f3;
+}
+
+#trapSetAllProgress[hidden] {
+  display: none;
+}
+
+#trapSetAllProgress:not([hidden]) + #trapReadStatus {
+  position: relative;
+  padding: 0.25rem 0.5rem;
+}
+
+.trap-footer > .trap-actions {
+  margin-left: auto;
+}
+
+.trap-preset-dialog {
+  box-sizing: border-box;
+  width: min(38rem, calc(100% - 2rem));
+  max-height: calc(100% - 2rem);
+  padding: 1.25rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.6rem;
+  background: #fcfcfc;
+  color: #172839;
+}
+
+.trap-preset-dialog::backdrop {
+  background: rgb(23 40 57 / 45%);
+}
+
+.trap-preset-dialog h2 {
+  margin: 0 0 1rem;
+}
+
+.trap-preset-dialog label,
+#trapDescriptionHeading, #hvDescriptionHeading {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+
+.trap-preset-dialog label small {
+  font-weight: 400;
+  color: #596575;
+}
+
+#trapSaveForm input, #hvSaveForm input,
+#trapSaveForm textarea, #hvSaveForm textarea,
+#trapPresetList, #hvPresetList,
+.trap-preset-description {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.25rem;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  padding: 0.45rem;
+  margin: 0;
+}
+
+#trapSaveForm input, #hvSaveForm input {
+  margin-bottom: 0.85rem;
+}
+
+#trapSaveForm textarea, #hvSaveForm textarea {
+  resize: vertical;
+  min-height: 4rem;
+}
+
+.trap-preset-list-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0.8rem;
+}
+
+#trapPresetList, #hvPresetList,
+.trap-preset-description {
+  height: 12rem;
+}
+
+.trap-preset-description {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+
+.trap-dialog-status {
+  min-height: 1.2em;
+  margin: 0.75rem 0;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.trap-dialog-actions {
+  justify-content: flex-end;
+}
+
+#trapDeletePreset:not(:disabled) {
+  color: #a12626;
+  border-color: #d6a0a0;
+}
+
+@media (max-width: 480px) {
+  .trap-preset-list-layout { grid-template-columns: 1fr; }
+  .trap-preset-description { height: 7rem; }
+}
+
+.trap-dac-dialog {
+  width: min(56rem, calc(100% - 2rem));
+}
+
+.trap-dac-dialog > p {
+  margin: 0 0 0.8rem;
+  line-height: 1.45;
+}
+
+.trap-dac-table-scroll {
+  max-height: 55vh;
+  overflow: auto;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.35rem;
+}
+
+.trap-dac-table {
+  width: 100%;
+  min-width: 640px;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: #fff;
+  font-size: 0.875rem;
+  text-align: center;
+}
+
+.trap-dac-table th,
+.trap-dac-table td {
+  padding: 0.3rem 0.4rem;
+  border-bottom: 1px solid #e0e5eb;
+  vertical-align: middle;
+}
+
+.trap-dac-table thead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #eef2f7;
+}
+
+.trap-dac-table tbody th {
+  text-align: left;
+}
+
+.trap-dac-table th[scope="rowgroup"] {
+  background: #eef2f7;
+  border-right: 1px solid #cbd5e1;
+  min-width: 6rem;
+}
+
+.trap-dac-group-start:not(:first-child) > * {
+  border-top: 2px solid #cbd5e1;
+}
+
+.trap-dac-table input[type="number"],
+.trap-dac-table select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 3rem;
+  max-width: 5rem;
+  min-height: 1.9rem;
+  margin: 0;
+  padding: 0.22rem 0.35rem;
+  border: 1px solid #aebccc;
+  border-radius: 0.25rem;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  text-align: center;
+}
+
+.trap-dac-stepper {
+  display: inline-flex;
+  width: 5.1rem;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.trap-dac-stepper input[type="number"] {
+  flex: 1;
+  min-width: 0;
+  width: 0;
+  max-width: none;
+  border-radius: 0.25rem 0 0 0.25rem;
+  appearance: textfield;
+}
+
+.trap-dac-stepper input::-webkit-inner-spin-button,
+.trap-dac-stepper input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.trap-dac-step-buttons {
+  display: grid;
+  grid-template-rows: 1fr 1fr;
+  width: 1.3rem;
+  flex: none;
+}
+
+.trap-dac-step-buttons button {
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid #aebccc;
+  border-left: 0;
+  border-radius: 0 0.25rem 0 0;
+  background: #eef2f7;
+  color: inherit;
+  font-size: 0.6rem;
+  line-height: 1;
+}
+
+.trap-dac-step-buttons button:last-child {
+  border-top: 0;
+  border-radius: 0 0 0.25rem 0;
+}
+
+.trap-dac-step-buttons button:enabled:hover {
+  background: #dce5f0;
+}
+
+.trap-dac-table input.trap-dac-dirty,
+.trap-dac-table select.trap-dac-dirty {
+  background: #fff49a;
+}
+
+.trap-dac-not-applicable {
+  color: #8190a0;
+  background: #f5f7fa;
+}
+
+.trap-diagram-scroll {
+  overflow-x: auto;
+  /* Leave room for the wider Acc. A and Acc. R phase labels. */
+  padding-inline: 24px;
+}
+
+.trap-diagram {
+  min-width: 760px;
+}
+
+.trap-labels {
+  position: absolute;
+  top: 20.35cqw; /* just below the linear-trap steel frames */
+  left: 0;
+  width: 100%;
+  display: grid;
+  grid-template-columns: 41% 21% 38%;
+  justify-items: center;
+  text-align: center;
+  font-size: clamp(0.85rem, 1.9cqw, 1.8rem);
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.trap-labels > span {
+  padding-block: 0.2em;
+  white-space: nowrap;
+}
+
+.trap-labels > :last-child {
+  grid-column: 3;
+}
+
+.trap-assembly-layout {
+  position: relative;
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.analyte-trap-voltage-labels,
+.flat-trap-voltage-labels,
+.reference-trap-voltage-labels {
+  position: absolute;
+  top: 24.333333cqw; /* 73% of the 3:1 illustration height */
+  width: max-content;
+  font-size: clamp(0.6rem, 1.6cqw, 1.5rem);
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.analyte-trap-voltage-labels {
+  left: 5.5%;
+}
+
+/* Eight wider columns beneath the center: F1–F7 and the RF DC bias. */
+.flat-trap-voltage-labels {
+  left: 27.5%;
+  width: 46%;
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  text-align: center;
+}
+
+.reference-trap-voltage-labels {
+  right: 4.5%;
+}
+
+/* Anchor Shim to the outer vertical black outlines of the steel supports
+   and preserve the 5.6%-of-image center-to-center label spacing. */
+.analyte-trap-voltage-labels > span:not(:first-of-type),
+.reference-trap-voltage-labels > span:not(:last-of-type) {
+  position: absolute;
+  top: 0;
+}
+
+.analyte-trap-voltage-labels > span:nth-of-type(2),
+.reference-trap-voltage-labels > span:nth-last-of-type(2) {
+  --label-offset: 5.6cqw;
+}
+
+.analyte-trap-voltage-labels > span:nth-of-type(3),
+.reference-trap-voltage-labels > span:nth-last-of-type(3) {
+  --label-offset: 11.2cqw;
+}
+
+.analyte-trap-voltage-labels > span:nth-of-type(4),
+.reference-trap-voltage-labels > span:nth-last-of-type(4) {
+  --label-offset: 16.8cqw;
+}
+
+.analyte-trap-voltage-labels > span:not(:first-of-type) {
+  left: calc(50% + var(--label-offset));
+  transform: translateX(-50%);
+}
+
+.reference-trap-voltage-labels > span:not(:last-of-type) {
+  right: calc(50% + var(--label-offset));
+  transform: translateX(50%);
+}
+
+/* The outer Shim label supplies the same natural-width anchor used by the
+   electrode headings. Each input column is centered exactly 5.6cqw apart. */
+.trap-voltage-grid {
+  position: absolute;
+  top: 1.6em;
+  width: 22.4cqw;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: 1.7em;
+  row-gap: 0.3em;
+  justify-items: center;
+}
+
+/* The flat trap shares the linear-trap row heights and heading baseline. */
+.flat-trap-voltage-labels > .trap-voltage-grid {
+  left: 0;
+  width: 100%;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+
+/* Reserve one entire row when a phase does not apply to a trap. */
+.trap-voltage-grid-spacer {
+  grid-column: 1 / -1;
+}
+
+.analyte-trap-voltage-labels > .trap-voltage-grid {
+  left: 50%;
+  transform: translateX(-2.8cqw);
+}
+
+.reference-trap-voltage-labels > .trap-voltage-grid {
+  right: 50%;
+  transform: translateX(2.8cqw);
+}
+
+.trap-voltage-grid input[type="text"] {
+  box-sizing: border-box;
+  width: 5.1cqw;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0.1em 0.2em;
+  border: 1px solid #77746c;
+  border-radius: 4px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+  text-align: center;
+  appearance: textfield;
+}
+
+.flat-trap-voltage-labels .trap-voltage-grid input[type="text"] {
+  width: 5.3cqw;
+}
+
+/* Keep signed, two-decimal voltages legible at compact panel widths. */
+.trap-voltage-grid input[type="text"] {
+  font-size: clamp(0.65rem, 1.35cqw, 1.2rem);
+  font-variant-numeric: tabular-nums;
+}
+
+.trap-voltage-grid input.trap-voltage-dirty {
+  background: #fff49a;
+}
+
+.trap-voltage-grid input::-webkit-inner-spin-button,
+.trap-voltage-grid input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.analyte-trap-phase-labels {
+  grid-area: 1 / 1;
+  align-self: start;
+  justify-self: start;
+  z-index: 1;
+  margin-top: calc(24.333333cqw + 1.6em);
+  /* Allow clearance for the wider Shim input underneath its heading. */
+  margin-left: 4%;
+  transform: translateX(calc(-100% - 0.35em));
+  display: grid;
+  grid-auto-rows: 1.7em;
+  align-items: center;
+  justify-items: end;
+  gap: 0.3em;
+  text-align: right;
+  font-size: clamp(0.6rem, 1.6cqw, 1.5rem);
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.trap-assembly {
+  grid-area: 1 / 1;
+  align-self: start;
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0;
+}
+
 .device-fields {
   width: 100%;
-  max-width: 30rem;
+  max-width: 43rem;
   border-spacing: 0;
 }
 
@@ -354,23 +1140,72 @@ input.pending-write{background-color:#fff19a}
   text-align: left;
 }
 
-.device-fields td:last-child {
-  width: 22%;
+.device-fields td:nth-child(3) {
+  width: 18%;
 }
 
-.device-fields input {
+.device-fields td:last-child {
+  width: 23%;
+}
+
+.device-fields input,
+.device-fields select {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
 }
 
+#dataServerMountPoint { box-sizing: border-box; width: min(100%, 30rem); }
+#connectNasDialog { width: min(90vw, 30rem); box-sizing: border-box; }
+#connectNasForm:not([hidden]) { display: grid; gap: 8px; margin-bottom: 8px; }
+#connectNasForm label { display: grid; }
+#dataServerBrowser { width: min(90vw, 38rem); box-sizing: border-box; }
+#dataServerFolderPath { overflow-wrap: anywhere; }
+#dataServerFolders { max-height: 42vh; overflow: auto; list-style: none; padding: 0; }
+#dataServerFolders button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+#dataServerBrowser form { display: inline; }
+
+.timing-reference-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1em;
+  margin-bottom: 4px;
+}
+.timing-reference-heading h3 { margin: 0; }
+#setGlobalFromReference { width: max-content; white-space: nowrap; margin-inline-start: auto; }
+.timing-reference-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 4px 1em;
+}
+
+.timing-reference-fields + .timing-reference-fields { margin-top: 4px; }
+.timing-reference-fields label { display: grid; max-width: 100%; }
+.timing-reference-ion { flex: 1 1 10rem; min-width: 0; }
+.timing-reference-fields input,
+.timing-reference-fields select {
+  box-sizing: border-box;
+  height: 30px;
+  min-width: 0;
+  margin-block: 3px;
+}
+.timing-reference-fields .timing-reference-compact { width: fit-content; }
+.timing-reference-compact :is(input, select) {
+  width: 0;
+  min-width: 100%;
+}
+.timing-reference-fields input[data-outside-margin] { background-color: #ffd6d6; }
+
 .daq-mode, .daq-hint { color: #43566b; }
 #daqStatus { color: #15546a; }
 #daqStatus[data-error="true"] { color: #8d1717; }
+.daq-warning { color: #7a4700; }
 
 .daq-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
 
@@ -392,6 +1227,8 @@ input.pending-write{background-color:#fff19a}
 .daq-reference { background: #fff5e2; border-color: #d7b77d; }
 
 .daq-fields {
+  --daq-control-height: 30px;
+  --daq-label-gap: 3px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px 12px;
@@ -400,16 +1237,16 @@ input.pending-write{background-color:#fff19a}
 
 .daq-fields label {
   display: grid;
-  gap: 3px;
+  gap: var(--daq-label-gap);
   font-size: .82rem;
   min-width: 0;
 }
 
-.daq-fields input, .daq-fields select, .daq-fields output {
+.daq-fields input, .daq-fields select, .daq-fields output, .daq-fields textarea {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  min-height: 30px;
+  min-height: var(--daq-control-height);
   margin: 0;
   padding: 5px 7px;
   border: 1px solid #9fb0c4;
@@ -421,25 +1258,64 @@ input.pending-write{background-color:#fff19a}
 }
 
 .daq-fields output { background: #f6f9fd; overflow-wrap: anywhere; }
-.daq-fields label:has(input[name="path"], input[name="memo"]) { grid-column: 1 / -1; }
-.daq-hint { font-size: .85rem; }
-
-@media (max-width: 920px) {
-  .daq-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.daq-fields :is([name="unknownNuclide"], [name="referenceNuclide"], [name="unknownCharge"], [name="referenceCharge"]) {
+  height: var(--daq-control-height);
 }
+.daq-mcs-fields { container-type: inline-size; }
+.daq-mcs-inputs, .daq-mcs-readouts {
+  grid-column: 1 / -1;
+  display: grid;
+  align-items: end;
+  gap: 1em;
+}
+.daq-mcs-inputs {
+  grid-template-columns: repeat(4, max-content);
+  font-size: min(.82rem, 3.3cqi);
+}
+.daq-mcs-readouts {
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  font-size: min(.82rem, 4cqi);
+}
+.daq-mcs-inputs label, .daq-mcs-readouts label { font-size: inherit; white-space: nowrap; }
+.daq-mcs-inputs :is(input, select, output) { width: 0; min-width: 100%; padding-inline: 3px; }
+.daq-mcs-readouts label:has(#daq-window, #daq-windowBins) { width: fit-content; }
+.daq-mcs-fields :is(#daq-window, #daq-windowBins) { width: 0; min-width: 100%; }
+.daq-mcs-fields #daq-ratio {
+  width: max-content;
+  min-width: calc(10ch + 1em + 16px);
+  padding-inline-end: calc(7px + 1em);
+}
+:is(input, select)[data-acquisition-saved-input].pending-write { background-color: #fff19a; }
+input[data-acquisition-number].pending-write[data-outside-margin] { border-color: #a53333; }
+.daq-global-reference,
+.daq-memo,
+.daq-fields textarea,
+.daq-fields label:has(input[name="path"], input[name="filename"]) { grid-column: 1 / -1; }
+.daq-fields textarea { resize: vertical; }
+.daq-memo .daq-fields > p { grid-column: 1 / -1; margin: 0; font-size: .85rem; }
+.daq-global-reference { padding-inline-end: 1em; }
+.daq-global-reference h3 { margin: 0 0 8px; font-size: 1rem; }
+.daq-hint { font-size: .85rem; }
 
 @media (max-width: 610px) {
   .daq-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
-.daq-actions, .acquisition-timing-header {
+.daq-heading, .daq-actions, .acquisition-timing-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
 }
 
-.daq-actions { margin-top: 14px; }
+.daq-heading-buttons {
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+}
+.daq-heading button { width: auto; }
+.daq-actions { margin-top: 14px; flex-wrap: wrap; align-items: flex-end; }
 .daq-actions span { color: #43566b; font-weight: 600; }
 .daq-actions button { width: auto; background: #194d72; color: white; }
 
@@ -454,7 +1330,11 @@ input.pending-write{background-color:#fff19a}
   background: #f6f8fb;
 }
 
-#acquisitionTimingDialog::backdrop { background: rgb(23 40 57 / 50%); }
+#acquisitionTimingDialog::backdrop,
+#acquisitionDiagnosticsDialog::backdrop { background: rgb(23 40 57 / 50%); }
+#acquisitionDiagnosticsDialog { width: min(32rem, 90vw); box-sizing: border-box; }
+#acquisitionHeaderPreview { max-height: none; overflow-wrap: anywhere; }
+#acquisitionDiagnosticsItems { overflow-wrap: anywhere; }
 .acquisition-timing-header h2, .acquisition-timing-header p { margin: 0 0 4px; }
 .acquisition-timing-header button { width: auto; }
 #acquisitionTimingChart { height: 440px; margin-block: 12px; }
@@ -473,7 +1353,14 @@ input.pending-write{background-color:#fff19a}
 .acquisition-timing-summary dt { font-size: .8rem; }
 .acquisition-timing-summary dd { margin: 4px 0 0; overflow-wrap: anywhere; }
 
-.daq-exec { display: grid; gap: 5px; color: #43566b; }
+.daq-exec {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  gap: 5px 1em;
+  color: #43566b;
+}
+#acquisitionExecStatus { grid-column: 1 / -1; }
 .daq-exec-switch { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .daq-exec-switch input {
   appearance: none;
@@ -498,3 +1385,45 @@ input.pending-write{background-color:#fff19a}
 .daq-exec-switch input:checked { background: #194d72; }
 .daq-exec-switch input:checked::before { transform: translateX(18px); background: white; }
 .daq-exec-switch input:focus-visible { outline: 2px solid #194d72; outline-offset: 2px; }
+
+/* Analyzer-style Ctrl-drag selects an ROI independently of Plotly zoom. */
+#mcsSpectrumPlot { position: relative; }
+.mcs-roi-preview {
+  position: absolute; pointer-events: none; z-index: 10;
+  background: rgba(255,200,0,.20); border-left: 1px solid #b47800;
+  border-right: 1px solid #b47800; box-sizing: border-box;
+}
+.mcs-fit-menu button { display: block; width: 100%; }
+.mcs-fit-menu button[hidden] { display: none; }
+/* Floating fit summary dimensions are bounded by 1/4 of the actual axis area. */
+.mcs-fit-panel {
+  position: absolute; z-index: 11; box-sizing: border-box;
+  border: 1px solid #a7b8cc; border-radius: 4px;
+  background: rgba(255,255,255,.96); color: #172839;
+  padding: .23em .38em; line-height: 1.12; overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+.mcs-fit-panel[hidden], .mcs-fit-panel [hidden] { display: none; }
+.mcs-fit-panel-header { display: flex; align-items: center; justify-content: space-between; gap: .25em; }
+.mcs-fit-panel-header button { width: auto; min-width: 0; padding: .06em .42em; border-radius: 3px; font-size: inherit; line-height: 1.12; }
+.mcs-fit-panel-header .mcs-fit-handle {
+  flex: 1; max-width: 2.4em; min-width: 0; padding: 0;
+  border: 0; background: transparent; color: #77899a;
+  font-weight: bold; cursor: grab; touch-action: none; user-select: none;
+}
+.mcs-fit-panel-header .mcs-fit-handle:active { cursor: grabbing; }
+.mcs-fit-panel-header .mcs-fit-handle:focus-visible { outline: 1px solid #245b9c; }
+.mcs-fit-metrics { display: grid; grid-template-columns: max-content max-content; column-gap: 1em; row-gap: .07em; margin: .22em 0 0; }
+.mcs-fit-metrics dt, .mcs-fit-metrics dd { margin: 0; white-space: nowrap; }
+.mcs-fit-metrics dd { text-align: right; }
+.mcs-fit-metrics > div { display: contents; }
+.mcs-fit-metrics > .mcs-fit-center { grid-column: 1 / -1; display: flex; gap: 1em; }
+.mcs-fit-panel-status { margin: .25em 0 0; overflow-wrap: anywhere; overflow: auto; max-height: calc(100% - 1.6em); }
+.mcs-roi-hint { display: block; font-size: 11px; color: #536477; padding: 4px 10px; white-space: nowrap; }
+
+/* Rate meter context entries are grouped by the clicked axis. */
+#mcsRateMenu { max-height: 100%; overflow-y: auto; box-sizing: border-box; }
+#mcsRateMenu button { display: block; width: 100%; }
+#mcsRateMenu button[hidden] { display: none; }
+#mcsRateMenu button[role="menuitemradio"]::before { content: "✓ "; visibility: hidden; }
+#mcsRateMenu button[role="menuitemradio"][aria-checked="true"]::before { visibility: visible; }

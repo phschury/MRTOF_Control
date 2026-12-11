@@ -1,4 +1,19 @@
-export function plotTiming(element, {period,bands,rows}, source) {
+export function plotTiming(element, {period,bands,rows}, source, lptRoles) {
+ const margin={l:lptRoles ? 216 : 106,r:18,t:34,b:48};
+ const yRange=[-rows.length+0.45,0.65];
+ if(lptRoles){
+  const controls=lptRoles[0].parentElement;
+  controls.style.top=margin.t+'px';
+  controls.style.bottom=margin.b+'px';
+  for(const [index,pair] of ['rQT','fQT'].entries()){
+   const first=rows.findIndex(row=>row.name===pair+' A');
+   const second=rows.findIndex(row=>row.name===pair+' B');
+   const select=lptRoles[index];
+   select.hidden=first<0||second<0;
+   const midpoint=-(first+second)/2+0.19;
+   select.style.top=100*(yRange[1]-midpoint)/(yRange[1]-yRange[0])+'%';
+  }
+ }
  const phaseOpacity=parseFloat(getComputedStyle(element).getPropertyValue('--phase-opacity'))/100;
  const toMilliseconds=tick=>tick/200_000;
  const ttl=rows.find(row=>row.name==='FT eje (TTL)');
@@ -44,14 +59,14 @@ export function plotTiming(element, {period,bands,rows}, source) {
   dragmode:'zoom',hovermode:'closest',showlegend:false,
   uirevision:JSON.stringify([source,period]),
   plot_bgcolor:'#fff',paper_bgcolor:'#fff',
-  margin:{l:106,r:18,t:34,b:48},
+  margin,
   font:{family:'system-ui, sans-serif',color:'#23364a',size:12},
   xaxis:{
    title:{text:'Time (ms)'},range:[0,toMilliseconds(period)],exponentformat:'none',
    gridcolor:'#e1e8f0',zeroline:false,
   },
   yaxis:{
-   fixedrange:true,range:[-rows.length+0.45,0.65],
+   fixedrange:true,range:yRange,
    tickvals:rows.map((_,row)=>-row+0.19),ticktext:rows.map(row=>row.name),
    showgrid:false,zeroline:false,
   },

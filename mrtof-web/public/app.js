@@ -2,6 +2,9 @@ import {basicTimingSlots,vetoTimingSlots} from './calculator.js';
 import {durationsFromTicks} from './durations.js';
 import {chartFromReadback} from './readback.js';
 import {plotTiming} from './timing-plot.js';
+import {renderFpgaTimings} from './timing-table.js';
+import {createDeviceVersionController} from './device-preferences.js';
+import {acquisitionNumber} from './acquisition-numbers.js';
 const $=id=>document.getElementById(id);
 const pages=[...document.querySelectorAll('[data-page]')];
 const tabs=[...document.querySelectorAll('.system-tabs a')];
@@ -9,12 +12,14 @@ const tabs=[...document.querySelectorAll('.system-tabs a')];
 function showPage(){
  const requested=location.hash.slice(1);
  const page=pages.find(section=>section.dataset.page===requested)??pages.at(-1);
- const timingWasHidden=page.dataset.page==='timing-controls'&&page.hidden;
+ const pageWasHidden=page.hidden;
+ const timingWasHidden=page.dataset.page==='timing-controls'&&pageWasHidden;
  for(const section of pages)section.hidden=section!==page;
  for(const tab of tabs){
   if(tab.hash==='#'+page.dataset.page)tab.setAttribute('aria-current','page');
   else tab.removeAttribute('aria-current');
  }
+ if(pageWasHidden) $('systemContent').scrollTop=0;
  if(timingWasHidden)window.dispatchEvent(new Event('resize'));
 }
 window.addEventListener('hashchange',showPage);
@@ -33,27 +38,44 @@ const connectionFields={
  steererPort:'mrtof.steererPort',
  mcsIP:'mrtof.mcsIP',
  mcsPort:'mrtof.mcsPort',
+ temperatureMonitorIP:'mrtof.temperatureMonitorIP',
+ temperatureMonitorPort:'mrtof.temperatureMonitorPort',
+ fpgaVersion:'mrtof.fpgaVersion',
+ mrtofHvVersion:'mrtof.mrtofHvVersion',
+ dacVersion:'mrtof.dacVersion',
+ steererVersion:'mrtof.steererVersion',
+ mcsVersion:'mrtof.mcsVersion',
+ temperatureMonitorVersion:'mrtof.temperatureMonitorVersion',
 };
 const preferencesForm=$('devicePreferences');
 const preferencesStatus=$('preferencesStatus');
 const savePreferencesButton=preferencesForm.querySelector('button[type="submit"]');
 const preferenceIDs=Object.keys(connectionFields);
-const preferenceValues=()=>Object.fromEntries(preferenceIDs.map(id=>[id,$(id).value.trim()]));
+const connectionIDs=preferenceIDs.filter(id=>!id.endsWith('Version'));
+const preferenceValues=()=>Object.fromEntries(connectionIDs.map(id=>[id,$(id).value.trim()]));
+const versionLabels={fpgaVersion:'FPGA',mrtofHvVersion:'MRTOF HV',dacVersion:'16-ch DAC',steererVersion:'Steerer',mcsVersion:'MCS'};
+const versionController=createDeviceVersionController({
+ fields:Object.fromEntries(Object.entries(versionLabels).map(([id,label])=>[id,{element:$(id),label}])),
+ saveButton:savePreferencesButton,status:preferencesStatus,request,confirmChange:message=>window.confirm(message),
+});
+versionController.setBusy(true);
 function showDevicePreferences(values){
- for(const id of preferenceIDs)$(id).value=values[id];
+ for(const id of preferenceIDs)if(typeof values[id]==='string')$(id).value=values[id];
+ versionController.synchronize(values);
 }
 
 async function saveDevicePreferences(importBrowserSettings=false){
- savePreferencesButton.disabled=true;
+ versionController.setBusy(true);
  const submitted=preferenceValues();
  try{
   const {devicePreferences}=await request('device-preferences',{devicePreferences:submitted,importBrowserSettings});
-  if(preferenceIDs.every(id=>$(id).value.trim()===submitted[id]))showDevicePreferences(devicePreferences);
+  if(connectionIDs.every(id=>$(id).value.trim()===submitted[id]))showDevicePreferences(devicePreferences);
+  else versionController.synchronize(devicePreferences);
   preferencesStatus.textContent='Device preferences saved on the server.';
  }catch(error){
   preferencesStatus.textContent='Could not save device preferences. '+error.message;
  }finally{
-  savePreferencesButton.disabled=false;
+  versionController.setBusy(false);
  }
 }
 preferencesForm.addEventListener('submit',event=>{
@@ -62,14 +84,174 @@ preferencesForm.addEventListener('submit',event=>{
 });
 
 const session=await(await fetch('/api/session')).json();
+const mountForm=$('dataServerMountForm');
+const mountInput=$('dataServerMountPoint');
+const checkMountButton=$('checkDataServerMount');
+const saveMountButton=mountForm.querySelector('button[type="submit"]');
+const mountStatus=$('dataServerMountStatus');
+mountInput.value=session.dataServerMountPoint??'';
+const mountBrowser=$('dataServerBrowser');
+const browseMountButton=$('browseDataServerMount');
+const mountLocations=$('dataServerLocations');
+const homeFolderButton=$('dataServerHome');
+const parentFolderButton=$('dataServerParent');
+const useFolderButton=$('useDataServerFolder');
+const folderList=$('dataServerFolders');
+const folderPath=$('dataServerFolderPath');
+const browseStatus=$('dataServerBrowseStatus');
+let selectedFolder;
+let checkedMount;
+async function browseMount(path){
+ selectedFolder=null;
+ folderList.replaceChildren();
+ mountLocations.disabled=true;
+ homeFolderButton.disabled=true;
+ parentFolderButton.disabled=true;
+ useFolderButton.disabled=true;
+ folderPath.textContent='';
+ browseStatus.textContent='Reading directories on the Node server…';
+ try{
+  const result=await request('data-server-mount',{mountPoint:path,browse:true});
+  selectedFolder=result;
+  folderPath.textContent=result.directory;
+  browseStatus.textContent=[
+   result.mount?result.mount.source+' · '+result.mount.type+' · '+result.mount.target:'',
+   result.writable?'Writable by Node':'Read-only for Node',
+   result.truncated?'Showing the first 500 folders':'',
+  ].filter(Boolean).join(' · ');
+  mountLocations.replaceChildren(new Option('Choose a location',''),
+   ...result.locations.map(location=>new Option(location.label,location.path)));
+  for(const folder of result.folders){
+   const item=document.createElement('li');
+   const button=document.createElement('button');
+   button.type='button';
+   button.textContent=folder.name;
+   button.addEventListener('click',()=>void browseMount(folder.path));
+   item.append(button);
+   folderList.append(item);
+  }
+  parentFolderButton.disabled=!result.parent;
+  useFolderButton.disabled=!result.writable;
+ }catch(error){
+  browseStatus.textContent=error.message;
+ }finally{
+  mountLocations.disabled=false;
+  homeFolderButton.disabled=false;
+ }
+}
+browseMountButton.addEventListener('click',()=>{
+ mountBrowser.showModal();
+ void browseMount(mountInput.value.trim());
+});
+mountLocations.addEventListener('change',()=>{
+ if(mountLocations.value)void browseMount(mountLocations.value);
+});
+parentFolderButton.addEventListener('click',()=>void browseMount(selectedFolder.parent));
+homeFolderButton.addEventListener('click',()=>void browseMount(''));
+useFolderButton.addEventListener('click',()=>{
+ mountInput.value=selectedFolder.directory;
+ checkedMount={mountPoint:selectedFolder.directory,mount:selectedFolder.mount};
+ mountStatus.textContent='Folder selected. Save mount point to use it for PNGs.';
+ mountBrowser.close();
+});
+browseMountButton.disabled=false;
+const nasDialog=$('connectNasDialog');
+const nasForm=$('connectNasForm');
+const nasStatus=$('connectNasStatus');
+const nasCancel=$('cancelConnectNas');
+const nasSubmit=nasForm.querySelector('button[type="submit"]');
+const nasPassword=nasForm.elements.namedItem('password');
+nasForm.hidden=!session.nasConnectAvailable;
+$('connectNasHelp').hidden=!!session.nasConnectAvailable;
+$('openConnectNas').addEventListener('click',()=>nasDialog.showModal());
+nasDialog.addEventListener('close',()=>{nasPassword.value='';});
+nasDialog.addEventListener('cancel',event=>{
+ if(nasSubmit.disabled)event.preventDefault();
+});
+nasForm.addEventListener('submit',async event=>{
+ event.preventDefault();
+ if(!session.nasConnectAvailable||nasSubmit.disabled)return;
+ const details=Object.fromEntries(new FormData(nasForm));
+ nasPassword.value='';
+ nasSubmit.disabled=true;
+ nasCancel.disabled=true;
+ nasStatus.textContent='Connecting to the SMB share from the Pi…';
+ try{
+  const {mountPoint}=await request('connect-nas',details);
+  nasStatus.textContent='';
+  nasDialog.close();
+  mountBrowser.showModal();
+  await browseMount(mountPoint);
+ }catch(error){
+  nasStatus.textContent=error.message;
+ }finally{
+  nasSubmit.disabled=false;
+  nasCancel.disabled=false;
+ }
+});
+async function checkOrSaveMount(checkOnly){
+ const mountPoint=mountInput.value.trim();
+ checkMountButton.disabled=true;
+ saveMountButton.disabled=true;
+ mountStatus.textContent=checkOnly?'Checking directory on the Node server…':'Saving mount point…';
+ try{
+  const expectedMount=checkedMount?.mountPoint===mountPoint?checkedMount.mount:null;
+  const result=await request('data-server-mount',{mountPoint,checkOnly,expectedMount});
+  if(checkOnly)checkedMount={mountPoint,mount:result.mount};
+  mountStatus.textContent=checkOnly?(result.mount
+   ?'Writable on '+result.mount.source+' ('+result.mount.type+').':'The Node server can write to this directory.')
+   :mountPoint?'Data server mount point saved.':'Data server mount point cleared.';
+ }catch(error){
+  mountStatus.textContent=error.message;
+ }finally{
+  checkMountButton.disabled=false;
+  saveMountButton.disabled=false;
+ }
+}
+checkMountButton.addEventListener('click',()=>void checkOrSaveMount(true));
+mountForm.addEventListener('submit',event=>{
+ event.preventDefault();
+ if(!saveMountButton.disabled)void checkOrSaveMount(false);
+});
+checkMountButton.disabled=false;
+saveMountButton.disabled=false;
+const timingReferenceForm=$('timingReference');
+if(session.timingReference){
+ for(const field of timingReferenceForm.elements){
+  if(Object.hasOwn(session.timingReference,field.name))field.value=session.timingReference[field.name];
+ }
+}
+const {noLapTime,bValue,referenceLaps,referenceTime}=timingReferenceForm.elements;
+let useCalculatedNoLap=noLapTime.value==='';
+function updateNoLapTime(){
+ const expected=acquisitionNumber(referenceTime.value)-acquisitionNumber(referenceLaps.value)*acquisitionNumber(bValue.value);
+ const hasExpected=Number.isFinite(expected);
+ if(useCalculatedNoLap)noLapTime.value=hasExpected?String(Number(expected.toFixed(8))):'';
+ const entered=acquisitionNumber(noLapTime.value);
+ const outsideMargin=hasExpected&&Number.isFinite(entered)&&
+  Math.abs(entered-expected)>Math.abs(expected)*0.1;
+ noLapTime.toggleAttribute('data-outside-margin',outsideMargin);
+}
+timingReferenceForm.addEventListener('input',event=>{
+ if(event.target===noLapTime)useCalculatedNoLap=false;
+ updateNoLapTime();
+});
+noLapTime.addEventListener('blur',()=>{
+ if(noLapTime.value===''){
+  useCalculatedNoLap=true;
+  updateNoLapTime();
+ }
+});
+updateNoLapTime();
+timingReferenceForm.addEventListener('submit',event=>event.preventDefault());
 if(session.devicePreferences){
  showDevicePreferences(session.devicePreferences);
  preferencesStatus.textContent='Device preferences loaded from the server.';
 }else{
  let foundBrowserSettings=false;
  try{
-  for(const [id,key] of Object.entries(connectionFields)){
-   const saved=localStorage.getItem(key);
+  for(const id of connectionIDs){
+   const saved=localStorage.getItem(connectionFields[id]);
    if(saved!==null){
     $(id).value=saved;
     foundBrowserSettings=true;
@@ -78,13 +260,15 @@ if(session.devicePreferences){
  }catch{ /* Browser storage may be disabled. */ }
  if(foundBrowserSettings)await saveDevicePreferences(true);
 }
-savePreferencesButton.disabled=false;
+versionController.setBusy(false);
 $('mode').textContent=session.mode;
 const readbackStorageKey='mrtof.lastReadback';
 
 let current=null,writeReady=false,stageID=null,stagedSnapshot=null,busy=false;
+let readTimings={};
 let durationRevision=0;
 const buttons=['readServer','saveToFile','testTiming','readFPGAButton','writeFPGAButton','activate'];
+const lptRoles=[$('rqtRole'),$('fqtRole')];
 const target=()=>({ip:$('ip').value.trim(),port:Number($('port').value)});
 const snapshot=()=>JSON.stringify({...target(),parameters:parameters()});
 let loadedShunting=null;
@@ -156,14 +340,29 @@ function updateShuntingCycles(){
  const cycles=shuntingCycles(delay,frequency);
  $('shuntingCycles').value=Number.isFinite(cycles) ? Number(cycles.toPrecision(12)) : '';
 }
+// Matrix rows keep their species labels. The calculator and FPGA use physical trap names.
+function swapLptDurations(fields){
+ const swapped={...fields};
+ for(const phase of ['acc','cool','eje','thru']){
+  const rear='rQT'+phase,front='fQT'+phase;
+  delete swapped[rear];
+  delete swapped[front];
+  if(Object.hasOwn(fields,front))swapped[rear]=fields[front];
+  if(Object.hasOwn(fields,rear))swapped[front]=fields[rear];
+ }
+ return swapped;
+}
 function parameters(){
- const fields=Object.fromEntries(durationInputs.map(input=>[input.name,numericValue(input)]));
+ const matrix=Object.fromEntries(durationInputs.map(input=>[input.name,numericValue(input)]));
+ const swapLptRoles=lptRoles[0].value==='reference';
+ const fields=swapLptRoles ? swapLptDurations(matrix) : matrix;
  const {shuntingDelay,FTrfclk,vetoR,vetoT,...rest}=fields;
  // Keep the exact saved cycle value when the displayed delay and frequency still match it.
  const cycles=loadedShunting?.delay===shuntingDelay&&loadedShunting.frequency===FTrfclk
   ? loadedShunting.cycles
   : shuntingCycles(shuntingDelay,FTrfclk);
  return {...rest,Ma:legacyMa,FTrfclk,rfoff2eje:cycles,...(alignRF.checked ? {alignRF:true} : {}),
+  ...(swapLptRoles ? {swapLptRoles:true} : {}),
   ...(vetoR===null&&vetoT===null ? {} : {vetoR,vetoT})};
 }
 function gate(){for(const name of buttons)$(name).disabled=busy; $('writeFPGAButton').disabled=busy||!writeReady; $('activate').disabled=busy||!stageID;}
@@ -174,18 +373,46 @@ function invalidate(){
  stagedSnapshot=null;
  gate();
 }
-function message(text){$('status').textContent=text;$('status').dataset.error='false';}
+function message(text,{error=false}={}){$('status').textContent=text;$('status').dataset.error=String(error);}
 async function request(path,body){
  let res;try{res=await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json','X-MRTOF-Token':session.token},body:JSON.stringify(body)}:{});}catch{throw Error('Cannot reach the Node.js web server. Check its terminal, restart it if needed, then refresh this page.');}
  let data;try{data=await res.json();}catch{throw Error(`Web server returned HTTP ${res.status} with an unreadable response.`);}
  if(!res.ok){const error=Error(data.error||`HTTP ${res.status}`);error.diagnostic=data;throw error;}return data;
 }
-async function action(fn){if(busy)return;busy=true;gate();try{await fn();}catch(e){stageID=null;message(e.message);}finally{busy=false;gate();}}
+async function action(fn){if(busy)return;busy=true;gate();try{await fn();}catch(e){stageID=null;message(e.message,{error:true});}finally{busy=false;gate();}}
+export const acquisitionDefaults = session.acquisitionDefaults ?? {};
+export function saveAcquisitionDefault(name,value) {
+ return request('acquisition/default',{name,value});
+}
+export const scaledTimingWarning = session.scaledTimingWarning === true;
+export function saveTimingReference(timingReference) {
+ return request('timing-reference',{timingReference,scaledFromReference:true});
+}
+export function mcsAcquisitionAvailable() {
+ return session.mode==='LIVE HARDWARE';
+}
+function mcsAcquisitionRequest(setup, tag0Delay, tag1Delay) {
+ return {setup,timing:{...target(),parameters:acquisitionTimingParameters(tag0Delay,tag1Delay)}};
+}
+export function requestMcsHeaderPreview(setup, tag0Delay, tag1Delay) {
+ return request('mcs/header-preview',mcsAcquisitionRequest(setup,tag0Delay,tag1Delay));
+}
+export function requestMcsAcquisition(setup, tag0Delay, tag1Delay) {
+ const body=mcsAcquisitionRequest(setup,tag0Delay,tag1Delay);
+ stageID=null;stagedSnapshot=null;gate();
+ return request('mcs/start',{...body,exec:true});
+}
+export function requestMcsStop(fallback) {
+ return request('mcs/stop',{fallback});
+}
 function table(parent,values){parent.replaceChildren();for(const [name,value]of Object.entries(values)){const row=document.createElement('div');row.className='timing-param';for(const text of [name,value==null?'—':value.toFixed(3)]){const p=document.createElement('p');p.textContent=text;row.append(p);}parent.append(row);}}
 const chart=$('chart');
 
-export async function previewAcquisitionTiming(analyteDelay, referenceDelay, previewChart, edges) {
- const input={...parameters(),FT1eje2MTeje:analyteDelay,FT2eje2MTeje:referenceDelay};
+function acquisitionTimingParameters(tag0Delay,tag1Delay){
+ return {...parameters(),FT1eje2MTeje:tag0Delay,FT2eje2MTeje:tag1Delay};
+}
+export async function previewAcquisitionTiming(tag0Delay, tag1Delay, previewChart, edges) {
+ const input=acquisitionTimingParameters(tag0Delay,tag1Delay);
  const data=await request('timing-preview',{parameters:input});
  table(edges,data.timings);
  if(previewChart.closest('dialog').open){
@@ -194,13 +421,13 @@ export async function previewAcquisitionTiming(analyteDelay, referenceDelay, pre
 }
 
 async function display(data){
- await plotTiming(chart,timingDiagram(data,data.mapping),'user-defined');
+ await plotTiming(chart,timingDiagram(data,data.mapping),'user-defined',lptRoles);
  $('chartTitle').textContent='Timing Signal (User Defined)';
  const alignment=data.parameters.alignRF ? 'FT RF bursts aligned in both TAGs. ' : '';
  const veto=Object.hasOwn(data.parameters,'vetoR') ? 'Veto shows both programmed windows. ' : '';
  $('chartNote').textContent=alignment+'Preview routes both pulses to BN. '+veto+'FPGA output routing and polarity are set on the device.';
  current=data;
- table($('calcTimings'),data.timings);
+ renderFpgaTimings($('fpgaTimings'),readTimings,data.timings);
 }
 const chartRowOrder=[
  'FT eje (NIM)','FT eje (TTL)','TAG',
@@ -278,11 +505,12 @@ async function showReadback({words,ip,port,mode,timestamp},reference,remembered=
  const mapping=[...basicTimingSlots,...vetoTimingSlots];
  mapping.forEach((name,i)=>{values[name]=readback.ticks[i]/200;});
  const label=`${ip}:${port}`;
- await plotTiming(chart,timingDiagram(readback,mapping),'fpga:'+label);
+ await plotTiming(chart,timingDiagram(readback,mapping),'fpga:'+label,lptRoles);
  $('chartTitle').textContent=remembered?'Timing Signals (Remembered)':'Timing Signals (Read back)';
  $('chartNote').textContent=`Timing registers, output masks and XOR polarity read from ${label} (${mode}). Staged memory; active output state is not verified.`;
- $('readStatus').textContent=`Read from ${ip} at ${readTime(timestamp)}`;
- table($('fpgaTimings'),values);
+ $('readStatus').textContent=`Last read from ${ip} at ${readTime(timestamp)}`;
+ readTimings=values;
+ renderFpgaTimings($('fpgaTimings'),readTimings,reference.timings);
  return readback;
 }
 async function restoreReadback(reference){
@@ -307,7 +535,10 @@ async function saveToFile(){
 }
 async function load(remember=false){
  const data=await request(remember ? 'parameters?restore=1' : 'parameters');
- const {Ma,rfoff2eje,FTrfclk,alignRF:alignmentEnabled,...rest}=data.parameters;
+ const {Ma,rfoff2eje,FTrfclk,alignRF:alignmentEnabled,swapLptRoles,...physical}=data.parameters;
+ lptRoles[0].value=swapLptRoles ? 'reference' : 'analyte';
+ lptRoles[1].value=swapLptRoles ? 'analyte' : 'reference';
+ const rest=swapLptRoles ? swapLptDurations(physical) : physical;
  alignRF.checked=alignmentEnabled===true;
  if(remember)rest.rf2acc=data.localRfWait??rest.rf2acc;
  legacyMa=Ma;
@@ -325,7 +556,6 @@ async function load(remember=false){
  const restored=remember ? await restoreReadback(data) : null;
  if(restored){
   current=data;
-  table($('calcTimings'),data.timings);
  }else{
   await display(data);
  }
@@ -365,6 +595,14 @@ $('durations').addEventListener('input',()=>{
  message(hasUnsavedRfWait() ? 'Press Enter in FT RF Settle Time to save the edit.' : 'Parameters changed. Use Test Timing before writing.');
 });
 for(const name of ['ip','port'])$(name).addEventListener('input',()=>{stageID=null;stagedSnapshot=null;gate();});
+for(const [index,select] of lptRoles.entries()){
+ select.addEventListener('change',()=>{
+  lptRoles[1-index].value=select.value==='analyte' ? 'reference' : 'analyte';
+  invalidate();
+  if(current&&!busy&&!hasUnsavedRfWait())$('testTiming').click();
+  else message('LPT roles changed. Use Test Timing before writing.');
+ });
+}
 $('testTiming').onclick=()=>action(async()=>{
  invalidate();
  if(!current)throw Error('Click Load File before testing timing.');
@@ -380,10 +618,8 @@ $('testTiming').onclick=()=>action(async()=>{
  await display(data);
  if(revision!==durationRevision)throw Error('Parameters changed. Run Test Timing again.');
  writeReady=true;
- $('readStatus').textContent='';
  $('readError').hidden=true;
  $('readError').textContent='';
- $('fpgaTimings').textContent='Click Read FPGA to display device timings.';
  message('Timing validated on the Node.js server. Ready to write to FPGA.');
 });
 $('readServer').onclick=()=>action(load);
@@ -392,19 +628,29 @@ $('writeFPGAButton').onclick=()=>action(async()=>{
  const values=parameters();
  if(!writeReady||Object.keys(values).some(name=>values[name]!==current.parameters[name]))throw Error('Run Test Timing before writing.');
  if(!confirm('Write the 64 base timing values to this device? Existing output routing/polarity is preserved. This does not activate.'))return;
- stageID=null;
- const before=snapshot(),selected=target();
+ stageID=null;stagedSnapshot=null;
+ const before=snapshot(),revision=durationRevision,selected=target();
  const submitted=editableInputs.map(input=>[input,input.value]);
- const result=await request('stage',{...selected,ticks:current.ticks,parameters:current.parameters,ack:true});
+ message('Writing timings to FPGA and verifying readback…');
+ const result=await request('stage',{...selected,ticks:current.ticks,parameters:current.parameters,ack:true,verifyReadback:true});
  if(selected.ip===target().ip&&selected.port===target().port){
   for(const [input,value] of submitted){
    if(input.value===value)input.classList.remove('pending-write');
   }
  }
- stagedSnapshot=before;
- message(result.message);
+ const inputsMatch=revision===durationRevision&&before===snapshot();
+ if(inputsMatch)stagedSnapshot=before;
+ if(!result.verified){
+  message(`${result.message} Verification failed: ${result.verificationError||'No matching readback.'} Activate remains disabled.`,{error:true});
+ }else if(!inputsMatch){
+  message(`${result.message} Inputs changed during the write. Write the current timings before activating.`,{error:true});
+ }else{
+  stageID=result.id;
+  message(`${result.message} FPGA readback matches. Activate (Z00) is ready.`);
+ }
 });
 function applyReadbackDurations(reconstructed){
+ if(lptRoles[0].value==='reference')reconstructed=swapLptDurations(reconstructed);
  for(const input of durationInputs){
   if(input.name==='rf2acc'){
    input.classList.remove('unrecovered');
@@ -426,7 +672,7 @@ function applyReadbackDurations(reconstructed){
   : ' FT Ejection Lead requires matching measurements from both FT cycles.';
  console.log(`${Object.keys(reconstructed).length} parameters reconstructed from FPGA memory.${ftCoolingNote} Fields with dashed borders retain previous values.`);
 }
-// Only the labeled Read FPGA click handler requests device-state reads.
+// The manual read also displays and decodes routing, polarity, and timing registers.
 $('readFPGAButton').onclick=()=>action(async()=>{
  stageID=null;const before=snapshot(),selected=target(),started=Date.now();
  const label=`${selected.ip||'(no IP)'}:${selected.port}`;
@@ -439,19 +685,20 @@ $('readFPGAButton').onclick=()=>action(async()=>{
   await showReadback(readback,current);
   let remembered=true;
   try{localStorage.setItem(readbackStorageKey,JSON.stringify(readback));}catch{remembered=false;}
+  const verifyingWrite=stagedSnapshot!==null;
   const verifiedCandidate=result.verified&&before===snapshot()&&before===stagedSnapshot;
   applyReadbackDurations(result.durations);
   $('log').textContent=JSON.stringify(result,null,2);
   // A matching upload remains verified; reconstruction alone does not change device memory.
   stageID=verifiedCandidate?result.id:null;stagedSnapshot=verifiedCandidate?snapshot():null;
   const zero=Object.values(result.words).every(v=>v===0);
-  const text=`Read complete from ${label} (${session.mode}) in ${((Date.now()-started)/1000).toFixed(1)} s: ${Object.keys(result.words).length} words received.${zero?' All returned words are zero.':''}${result.verified?' Staged timings match the last write.':''}`;
-  message(remembered?text:`${text} Browser storage is unavailable or full. This read could not be saved for reload.`);
+  const text=`Read complete from ${label} (${session.mode}) in ${((Date.now()-started)/1000).toFixed(1)} s: ${Object.keys(result.words).length} words received.${zero?' All returned words are zero.':''}${verifiedCandidate?' Staged timings verified. Activate (Z00) is ready.':verifyingWrite?' Verification failed or inputs changed. Write to FPGA and read again before activating.':''}`;
+  message(remembered?text:`${text} Browser storage is unavailable or full. This read could not be saved for reload.`,{error:verifyingWrite&&!verifiedCandidate});
  }catch(error){
   const diagnostic={time:new Date().toISOString(),mode:session.mode,target:selected,elapsedSeconds:(Date.now()-started)/1000,...error.diagnostic,error:error.message};
   $('readError').textContent=JSON.stringify(diagnostic,null,2);$('readError').hidden=false;
-  $('log').textContent=JSON.stringify(diagnostic,null,2);message(`Read failed: ${error.message}`);$('status').dataset.error='true';
+  $('log').textContent=JSON.stringify(diagnostic,null,2);message(`Read failed: ${error.message}`,{error:true});
  }finally{$('readFPGAButton').textContent='Read FPGA';}
 });
-$('activate').onclick=()=>action(async()=>{if(stagedSnapshot!==snapshot())throw Error('Parameters or target changed. Write and Read again.');if(prompt('Z00 applies staged memory. Type ACTIVATE to proceed.')!=='ACTIVATE')return;const id=stageID;stageID=null;stagedSnapshot=null;const result=await request('activate',{...target(),id,confirm:'ACTIVATE'});message(result.message);});
+$('activate').onclick=()=>action(async()=>{if(stagedSnapshot!==snapshot())throw Error('Parameters or target changed. Write to FPGA again.');if(prompt('Z00 applies staged memory. Type ACTIVATE to proceed.')!=='ACTIVATE')return;const id=stageID;stageID=null;stagedSnapshot=null;const result=await request('activate',{...target(),id,confirm:'ACTIVATE'});message(result.message);});
 await action(()=>load(true));

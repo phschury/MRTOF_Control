@@ -1,4 +1,5 @@
 import net from 'node:net';
+import {setTimeout as delay} from 'node:timers/promises';
 
 // DAC channel order and calibration from the crate's logfiles/DAC.xml.
 const channels = [
@@ -19,6 +20,8 @@ const channels = [
   ['spare1', 1118.80005, 0],
   ['spare2', 100, 0],
 ];
+
+export const kekVoltageFieldIds = Object.freeze(channels.map(([name]) => name));
 
 function readChannel({ip, port}, kind, channel, deadline) {
   const command = Buffer.from([0x52, kind.charCodeAt(0), 0, channel]);
@@ -74,6 +77,42 @@ export async function readKekHv(target, onChannel) {
     onChannel?.(name, readings[name]);
   }
   return readings;
+}
+
+export function kekVoltageCommand(name, voltage) {
+  const channel = channels.findIndex(([id]) => id === name);
+  if (channel < 0) throw new Error('Unknown KEK voltage channel');
+  const counts = Math.round(voltage * 1e5);
+  if (!Number.isFinite(voltage) || counts < -0x80000000 || counts > 0x7fffffff) {
+    throw new Error('Voltage is outside the KEK command range');
+  }
+  const command = Buffer.from([0x57, 0, channel, 0, 0, 0, 0]);
+  command.writeInt32BE(counts, 3);
+  return command;
+}
+
+export async function writeAndReadKekVoltage({ip, port}, command) {
+  const channel = command.readUInt16BE(1);
+  await new Promise((resolve, reject) => {
+    const socket = net.createConnection({host: ip, port});
+    function finish(error) {
+      clearTimeout(timer);
+      socket.destroy();
+      if (error) reject(error);
+      else resolve();
+    }
+    const timer = setTimeout(() => finish(new Error('KEK write connection timed out')), 10000);
+    socket.on('error', finish);
+    socket.on('end', () => finish());
+    socket.on('connect', () => socket.write(command));
+    socket.resume();
+  });
+
+  // The crate closes the write connection after processing it and sends no ACK.
+  await delay(500);
+  const raw = await readChannel({ip, port}, 'V', channel, performance.now() + 10000);
+  const [, gain, offset] = channels[channel];
+  return raw / 1e5 * gain + offset;
 }
 
 export async function readKekTemperatures(target) {

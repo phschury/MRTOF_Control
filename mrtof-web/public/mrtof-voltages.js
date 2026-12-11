@@ -1,3 +1,5 @@
+import {initializeVoltagePresets, stepTrapVoltageText} from './trap-voltages.js';
+
 function voltageInput(label) {
   const input = document.createElement('input');
   input.type = 'number';
@@ -25,10 +27,31 @@ function field(label) {
 const readbackFields = new Map();
 
 function attachReadback(name, input, container) {
+  const temperatureCell = document.createElement('span');
+  temperatureCell.className = 'hv-temperature-cell';
   const temperature = document.createElement('span');
+  temperature.className = 'hv-temperature-value';
   temperature.textContent = '—';
   temperature.title = 'Channel temperature';
-  container.append(temperature);
+  temperatureCell.append(temperature);
+  container.append(temperatureCell);
+  input.type = 'text';
+  input.inputMode = 'decimal';
+  input.title = 'Use Up and Down to step the digit at the caret. Press Enter to set the voltage.';
+  input.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (!event.repeat) void setKekVoltage(name, input);
+    } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      const next = stepTrapVoltageText(input.value, input.selectionStart ?? 0, event.key === 'ArrowUp' ? 1 : -1);
+      if (next.value !== input.value) {
+        input.value = next.value;
+        input.setSelectionRange(next.caret, next.caret);
+      }
+    }
+  });
   readbackFields.set(name, {input, temperature});
 }
 
@@ -186,12 +209,75 @@ document.querySelector('#hvOpenSetup').addEventListener('click', () => {
   setup.showModal();
   void loadCalibration();
 });
+let presetRevision = 0;
+initializeVoltagePresets(document.querySelector('[data-page="mrtof-voltages"]'), {
+  prefix: 'hv',
+  route: 'mrtof-presets',
+  fields: new Map([...readbackFields].map(([name, {input}]) => [name, input])),
+  onLoad: () => { presetRevision++; },
+});
+
 const hvStatus = document.querySelector('#hvReadStatus');
+let writingVoltage = null;
+
+function showVoltage(input, voltage) {
+  const start = input.selectionStart;
+  const end = input.selectionEnd;
+  const direction = input.selectionDirection;
+  input.value = voltage.toFixed(4);
+  if (start !== null && end !== null) input.setSelectionRange(start, end, direction);
+}
+
+async function setKekVoltage(channel, input) {
+  if (writingVoltage) return;
+  const submitted = input.value;
+  const revision = presetRevision;
+  const voltage = Number(submitted);
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(submitted.trim()) || !Number.isFinite(voltage)) {
+    hvStatus.textContent = 'Enter a valid voltage.';
+    return;
+  }
+
+  writingVoltage = input;
+  hvStatus.textContent = 'Setting ' + channel + ' to ' + voltage + ' V…';
+  try {
+    const session = await fetch('/api/session');
+    if (!session.ok) throw new Error('Could not open the local server session.');
+    const {token, mode, devicePreferences} = await session.json();
+    if (mode === 'SIMULATION') {
+      hvStatus.textContent = 'Simulation mode. Voltage was not sent to hardware.';
+      return;
+    }
+    const ip = devicePreferences?.mrtofHvIP ?? document.querySelector('#mrtofHvIP').value.trim();
+    const port = devicePreferences?.mrtofHvPort ?? document.querySelector('#mrtofHvPort').value.trim();
+    if (!ip) throw new Error('Set the MRTOF HV IP in Preferences.');
+    if (port && !/^\d+$/.test(port)) throw new Error('Enter a valid MRTOF HV port in Preferences.');
+
+    const response = await fetch('/api/hv/write', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-MRTOF-Token': token},
+      body: JSON.stringify({channel, voltage, ip, port: port ? Number(port) : undefined}),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    if (result.mode !== 'live' || result.channel !== channel || !Number.isFinite(result.voltageV)) {
+      throw new Error('Unexpected voltage readback response.');
+    }
+    if (presetRevision === revision && input.value === submitted) showVoltage(input, result.voltageV);
+    hvStatus.textContent = channel + ' readback: ' + result.voltageV.toFixed(4) + ' V.';
+  } catch (error) {
+    hvStatus.textContent = error.message;
+  } finally {
+    writingVoltage = null;
+  }
+}
+
 let reading = false;
 
 async function loadKekReadback() {
   if (location.hash !== '#mrtof-voltages' || reading) return;
   reading = true;
+  const revision = presetRevision;
   hvStatus.textContent = 'Reading KEK crate channels (0 of ' + readbackFields.size + ')…';
   const initial = new Map();
   for (const {input, temperature} of readbackFields.values()) {
@@ -246,16 +332,16 @@ async function loadKekReadback() {
           }
 
           const {input, temperature} = readbackFields.get(update.name);
-          if (input.value === initial.get(input)) input.value = update.voltageV.toFixed(4);
+          if (revision === 0 && presetRevision === revision && writingVoltage !== input && input.value === initial.get(input)) showVoltage(input, update.voltageV);
           temperature.textContent = update.temperatureC.toFixed(2) + ' °C';
           count++;
-          hvStatus.textContent = 'Reading KEK crate channels (' + count + ' of ' + readbackFields.size + ')…';
+          if (!writingVoltage) hvStatus.textContent = 'Reading KEK crate channels (' + count + ' of ' + readbackFields.size + ')…';
         }
       }
     } finally {
       await reader.cancel();
     }
-    hvStatus.textContent = 'KEK crate snapshot · Voltages calculated from direct DAC readback.';
+    if (!writingVoltage) hvStatus.textContent = 'KEK crate snapshot · Voltages calculated from direct DAC readback.';
   } catch (error) {
     hvStatus.textContent = error.message;
   } finally {

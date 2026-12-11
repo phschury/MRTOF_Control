@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Time-of-flight spectrum</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/vendor/plotly/plotly-basic.min.js" defer></script>
+  <script type="module" src="/mcs-spectrum.js"></script>
+</head>
+<body class="mcs-detached-spectrum">
+  <main class="mcs-plot-panel">
+    <div id="mcsSpectrumPlot" aria-label="Current time-of-flight spectrum. Control-drag to select ROI; right-click for fitting." tabindex="0" aria-haspopup="menu"></div>
+    <div id="mcsFitPanel" class="mcs-fit-panel" role="group" aria-label="DEG peak fit" hidden>
+      <div class="mcs-fit-panel-header">
+        <button id="mcsCloseFitPanel" type="button" aria-label="Close fit results panel">[x]</button>
+        <button id="mcsFitHandle" class="mcs-fit-handle" type="button" aria-label="Move fit results panel" title="Drag to move panel, or use arrow keys">⠿</button>
+        <button id="mcsRefit" type="button">Refit</button>
+      </div>
+      <div id="mcsFitPanelStatus" class="mcs-fit-panel-status" role="status" hidden></div>
+      <dl id="mcsFitMetrics" class="mcs-fit-metrics" aria-live="polite" hidden>
+        <div class="mcs-fit-center"><dt>Center (µs)</dt><dd id="mcsFitCenter"></dd></div>
+        <div><dt>FWHM (ns)</dt><dd id="mcsFitFwhm"></dd></div>
+        <div><dt title="Center TOF / (2 × true FWHM)">MRP</dt><dd id="mcsFitMrp"></dd></div>
+        <div><dt title="Fraction of fitted DEG counts in excess of the complete Gaussian with the same height and sigma">Skewness</dt><dd id="mcsFitSkewness"></dd></div>
+      </dl>
+    </div>
+    <div id="mcsFitMenu" class="mcs-context-menu mcs-fit-menu" role="menu" aria-label="Spectrum ROI" hidden>
+      <span class="mcs-roi-hint">Ctrl-drag to select ROI</span>
+      <button id="mcsClearRoi" type="button" role="menuitem">Clear ROI</button>
+      <button id="mcsFitRoi" type="button" role="menuitem">Fit ROI</button>
+      <button id="mcsClearFit" type="button" role="menuitem" hidden>Clear Fit</button>
+    </div>
+    <p id="mcsSpectrumStatus" class="mcs-hidden-status" role="status">Waiting for spectrum…</p>
+  </main>
+</body>
+</html>
