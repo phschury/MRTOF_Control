@@ -1,3 +1,4 @@
+import { acquisitionTimingOverrides } from './acquisition.js';
 import {basicTimingSlots,vetoTimingSlots} from './calculator.js';
 import {durationsFromTicks} from './durations.js';
 import {chartFromReadback} from './readback.js';
@@ -361,7 +362,7 @@ function parameters(){
  const cycles=loadedShunting?.delay===shuntingDelay&&loadedShunting.frequency===FTrfclk
   ? loadedShunting.cycles
   : shuntingCycles(shuntingDelay,FTrfclk);
- return {...rest,Ma:legacyMa,FTrfclk,rfoff2eje:cycles,...(alignRF.checked ? {alignRF:true} : {}),
+ return {...rest,Ma:legacyMa,FTrfclk,rfoff2eje:cycles,alignRF:alignRF.checked,
   ...(swapLptRoles ? {swapLptRoles:true} : {}),
   ...(vetoR===null&&vetoT===null ? {} : {vetoR,vetoT})};
 }
@@ -391,14 +392,16 @@ export function saveTimingReference(timingReference) {
 export function mcsAcquisitionAvailable() {
  return session.mode==='LIVE HARDWARE';
 }
-function mcsAcquisitionRequest(setup, tag0Delay, tag1Delay) {
- return {setup,timing:{...target(),parameters:acquisitionTimingParameters(tag0Delay,tag1Delay)}};
+function mcsAcquisitionRequest(setup, settings, tags) {
+ const input=parameters();
+ const {overrides}=acquisitionTimingOverrides(input,settings,tags);
+ return {setup,timing:{...target(),parameters:{...input,...overrides}}};
 }
-export function requestMcsHeaderPreview(setup, tag0Delay, tag1Delay) {
- return request('mcs/header-preview',mcsAcquisitionRequest(setup,tag0Delay,tag1Delay));
+export function requestMcsHeaderPreview(setup, settings, tags) {
+ return request('mcs/header-preview',mcsAcquisitionRequest(setup,settings,tags));
 }
-export function requestMcsAcquisition(setup, tag0Delay, tag1Delay) {
- const body=mcsAcquisitionRequest(setup,tag0Delay,tag1Delay);
+export function requestMcsAcquisition(setup, settings, tags) {
+ const body=mcsAcquisitionRequest(setup,settings,tags);
  stageID=null;stagedSnapshot=null;gate();
  return request('mcs/start',{...body,exec:true});
 }
@@ -408,16 +411,45 @@ export function requestMcsStop(fallback) {
 function table(parent,values){parent.replaceChildren();for(const [name,value]of Object.entries(values)){const row=document.createElement('div');row.className='timing-param';for(const text of [name,value==null?'—':value.toFixed(3)]){const p=document.createElement('p');p.textContent=text;row.append(p);}parent.append(row);}}
 const chart=$('chart');
 
-function acquisitionTimingParameters(tag0Delay,tag1Delay){
- return {...parameters(),FT1eje2MTeje:tag0Delay,FT2eje2MTeje:tag1Delay};
+function showAcquisitionTimingParameters(container, overrides) {
+ const form=$('durations');
+ const panel=document.createElement('div');
+ panel.className='panel acquisition-duration-preview';
+ for(const child of form.children)panel.append(child.cloneNode(true));
+ for(const element of panel.querySelectorAll('[id]'))element.id='acquisition-preview-'+element.id;
+ for(const attribute of ['for','aria-labelledby']){
+  for(const element of panel.querySelectorAll(`[${attribute}]`)){
+   element.setAttribute(attribute,element.getAttribute(attribute).split(/\s+/)
+    .map(id=>'acquisition-preview-'+id).join(' '));
+  }
+ }
+ for(const input of panel.querySelectorAll('input')){
+  const original=$(input.id.slice('acquisition-preview-'.length));
+  const overridden=Object.hasOwn(overrides,input.name);
+  input.value=overridden?overrides[input.name]:original.value;
+  input.checked=original.checked;
+  input.readOnly=true;
+  if(input.type==='checkbox')input.disabled=true;
+  input.classList.remove('pending-write','unrecovered');
+  if(overridden)input.classList.add('acquisition-timing-override');
+ }
+ for(const select of panel.querySelectorAll('select')){
+  const original=$(select.id.slice('acquisition-preview-'.length));
+  select.replaceWith(original.selectedOptions[0].textContent);
+ }
+ container.replaceChildren(panel);
 }
-export async function previewAcquisitionTiming(tag0Delay, tag1Delay, previewChart, edges) {
- const input=acquisitionTimingParameters(tag0Delay,tag1Delay);
- const data=await request('timing-preview',{parameters:input});
+
+export async function previewAcquisitionTiming(settings,tags,container,previewChart,edges) {
+ const input=parameters();
+ const {overrides,fallback}=acquisitionTimingOverrides(input,settings,tags);
+ showAcquisitionTimingParameters(container,overrides);
+ const data=await request('timing-preview',{parameters:{...input,...overrides}});
  table(edges,data.timings);
  if(previewChart.closest('dialog').open){
   await plotTiming(previewChart,timingDiagram(data,data.mapping),'acquisition-preview');
  }
+ return fallback;
 }
 
 async function display(data){
@@ -539,7 +571,7 @@ async function load(remember=false){
  lptRoles[0].value=swapLptRoles ? 'reference' : 'analyte';
  lptRoles[1].value=swapLptRoles ? 'analyte' : 'reference';
  const rest=swapLptRoles ? swapLptDurations(physical) : physical;
- alignRF.checked=alignmentEnabled===true;
+ alignRF.checked=alignmentEnabled!==false;
  if(remember)rest.rf2acc=data.localRfWait??rest.rf2acc;
  legacyMa=Ma;
  savedRfWait=rest.rf2acc;
@@ -557,7 +589,10 @@ async function load(remember=false){
  if(restored){
   current=data;
  }else{
-  await display(data);
+  const displayed=alignmentEnabled===undefined
+   ? await request('timing-preview',{parameters:{...data.parameters,alignRF:true}})
+   : data;
+  await display(displayed);
  }
  if(before!==snapshot())throw Error('Inputs changed while loading server parameters');
  if(restored){

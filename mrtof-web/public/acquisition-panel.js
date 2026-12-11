@@ -17,6 +17,7 @@ const dialog = document.getElementById('acquisitionTimingDialog');
 const previewStatus = document.getElementById('acquisitionTimingStatus');
 const summary = document.getElementById('acquisitionTimingSummary');
 const chart = document.getElementById('acquisitionTimingChart');
+const previewParameters = document.getElementById('acquisitionTimingParameters');
 const edges = document.getElementById('acquisitionTimingEdges');
 let candidate;
 let masses;
@@ -125,7 +126,7 @@ for (const [prefix, group] of [['unknown', unknown], ['reference', reference]]) 
 
 panels.append(document.getElementById('daqGlobalReference'));
 const timingReferenceForm = document.getElementById('timingReference');
-for (const name of ['ion', 'charge', 'bValue', 'noLapTime']) {
+for (const name of ['ion', 'charge', 'bValue', 'noLapTime', 'injectionCloseTime', 'pdtTime']) {
   fields[name] = timingReferenceForm.elements.namedItem(name);
 }
 
@@ -164,7 +165,7 @@ readout(mcsMassRange, 'highestMassToCharge', 'Highest m/q', 4, 'Mass-to-charge r
 
 const run = panel('Run details');
 input(run, 'nickname', 'Nickname', '', 'text', 'Defaults to the Analyte name followed by @ and the lap count, such as Rb85@100. Enter your own nickname or clear the field and leave it to restore the default.');
-input(run, 'run', 'Run#', 1, 'Positive integer appended to Nickname in the filename. Press Enter to save it. It resets to 1 when the Node server advances the dated output folder at midnight.');
+input(run, 'run', 'Run#', 1, 'Positive integer appended to Nickname in the filename. Increments when MCS acquisition starts successfully. Press Enter to save a manual change. It resets to 1 when the Node server advances the dated output folder at midnight.');
 fields.run.min = '1';
 fields.run.step = '1';
 fields.run.required = true;
@@ -308,12 +309,12 @@ async function updateHeaderPreview() {
     return;
   }
   const { settings, values } = candidate;
-  const [tag0, tag1] = acquisitionTags(settings, values);
+  const tags = acquisitionTags(settings, values);
   headerPreview.textContent = 'Preparing the header preview…';
   let text;
   try {
     const { commentCommands } = await requestMcsHeaderPreview(
-      mcsAcquisitionSetup(settings, values), tag0.delay, tag1.delay,
+      mcsAcquisitionSetup(settings, values), settings, tags,
     );
     text = commentCommands.join('\n');
   } catch (error) {
@@ -451,13 +452,21 @@ start.addEventListener('click', async () => {
   if (start.disabled || !candidate) return;
   const { settings, values } = candidate;
   const tags = acquisitionTags(settings, values);
-  const [tag0Delay, tag1Delay] = tags.map(({ delay }) => delay);
   if (exec.checked) {
     setMcsBusy(true);
     runStatus.textContent = 'Preparing MCS settings and applying FPGA timing…';
     try {
-      const { listPath } = await requestMcsAcquisition(mcsAcquisitionSetup(settings, values), tag0Delay, tag1Delay);
-      runStatus.textContent = 'MCS acquisition started. Expected list file: ' + listPath;
+      const setup = { ...mcsAcquisitionSetup(settings, values), run: settings.run };
+      const { listPath, nextRun, runSaveError } = await requestMcsAcquisition(setup, settings, tags);
+      if (nextRun !== undefined && fields.path.value === settings.path &&
+          acquisitionNumber(fields.run.value) === settings.run) {
+        fields.run.value = String(nextRun);
+        if (!runSaveError) savedValues.set(fields.run, nextRun);
+        fields.run.classList.toggle('pending-write', Boolean(runSaveError));
+        update();
+      }
+      runStatus.textContent = 'MCS acquisition started. Expected list file: ' + listPath +
+        (runSaveError ? '\n' + runSaveError : '');
     } catch (error) {
       runStatus.textContent = error.message;
     } finally {
@@ -467,6 +476,7 @@ start.addEventListener('click', async () => {
   }
   summary.replaceChildren();
   edges.replaceChildren();
+  previewParameters.replaceChildren();
   chart.hidden = true;
   previewStatus.textContent = 'Calculating timing preview…';
 
@@ -491,8 +501,10 @@ start.addEventListener('click', async () => {
   dialog.showModal();
   try {
     chart.hidden = false;
-    await previewAcquisitionTiming(tag0Delay, tag1Delay, chart, edges);
-    previewStatus.textContent = 'Preview uses the current Timing Controls durations with the acquisition ejection delays.';
+    const fallback = await previewAcquisitionTiming(settings, tags, previewParameters, chart, edges);
+    previewStatus.textContent = 'Test preview only. All times and widths are in µs.' +
+      (fallback.length ? ' Using current Timing Controls values for ' + fallback.join(' and ') +
+        ' because the corresponding Global Reference timing is blank.' : '');
   } catch (error) {
     chart.hidden = true;
     previewStatus.textContent = 'Could not calculate the timing preview. ' + error.message;

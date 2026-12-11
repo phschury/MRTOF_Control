@@ -8,7 +8,10 @@ export function acquisitionNumber(value) {
 
 export const relativePositionLimits = { min: 0.2, max: 0.8 };
 export const mcsBinWidths = Array.from({ length: 11 }, (_, exponent) => 2 ** exponent / 10);
-export const mcsStartUnitNs = 6.4;
+export const mcsDelayStepNs = 6.4;
+export function mcsFirstChannel(offsetUs) {
+  return Math.floor(offsetUs * 1000 / mcsDelayStepNs);
+}
 const chargeRule = { integer: true, min: 1, max: 3 };
 
 export const acquisitionNumberRules = {

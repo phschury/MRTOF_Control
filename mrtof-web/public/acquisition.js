@@ -1,4 +1,4 @@
-import {mcsStartUnitNs,relativePositionLimits} from './acquisition-numbers.js';
+import {mcsDelayStepNs,mcsFirstChannel,relativePositionLimits} from './acquisition-numbers.js';
 
 export const memoHeaderLimits = { lines: 6, charactersPerLine: 60 };
 
@@ -88,6 +88,28 @@ export function lookupIon(entries, formula, charge) {
   return { neutral, ion, massToCharge: ion / charge, estimated };
 }
 
+// Timing Controls express pulse starts relative to flat-trap ejection.
+export function acquisitionTimingOverrides(input, settings, tags) {
+  const [tag0,tag1]=tags;
+  const overrides={FT1eje2MTeje:tag0.delay,FT2eje2MTeje:tag1.delay};
+  const fallback=[];
+  if(!Number.isFinite(settings.pdtTime))fallback.push('PDT');
+  if(!Number.isFinite(settings.injectionCloseTime))fallback.push('Inj. Open');
+  for(const [index,{role}] of tags.entries()){
+   const ion=role==='reference'?settings.referenceIon:settings.unknownIon;
+   const scale=Math.sqrt(ion.massToCharge/settings.globalIon.massToCharge);
+   const [pdt,injection,width]=index===0
+    ? ['FT1eje2DT','FT1eje2MTinj','MTinjW']
+    : ['FT2eje2DT2','FT2eje2MTinj','MTinjW2'];
+   if(Number.isFinite(settings.pdtTime))overrides[pdt]=settings.pdtTime*scale;
+   if(Number.isFinite(settings.injectionCloseTime)){
+    if(!Number.isFinite(input[width]))throw Error('Enter an injection pulse width for TAG'+index+'.');
+    overrides[injection]=settings.injectionCloseTime*scale-input[width];
+   }
+  }
+  return {overrides, fallback};
+}
+
 // Times are in µs.
 export function calculateAcquisition({
   laps, noLapTime, unknownPosition, referencePosition, bValue, t0, blind,
@@ -133,7 +155,7 @@ export function calculateAcquisition({
   const window = Math.max(refHigh, unknownHigh) - Math.min(referenceOffset, unknownOffset);
   const binUs = binWidth / 1000;
   const lowerOffset = Math.min(referenceOffset, unknownOffset);
-  const firstBinUs = Math.floor(lowerOffset * 1000 / mcsStartUnitNs) * mcsStartUnitNs / 1000;
+  const firstBinUs = mcsFirstChannel(lowerOffset) * mcsDelayStepNs / 1000;
   const lastBinUs = firstBinUs + (histogramWidth - 1) * binUs;
   const massToChargeAt = tof => firstBinUs >= 0 && tof >= t0 ? ((tof - t0) / factor) ** 2 : null;
 

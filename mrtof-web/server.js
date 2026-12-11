@@ -364,6 +364,10 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
     const target=configuredMcsTarget();
     if(!target)return reply(400,{error:'Set the MCS IP in Preferences first.'});
     const setup=starting?prepareMcsAcquisition(b.setup,b.timing?.parameters):null;
+    const runNumber=starting?b.setup?.run:undefined;
+    if(runNumber!==undefined&&(!validAcquisitionNumber(runNumber,acquisitionNumberRules.run)||!Number.isSafeInteger(runNumber+1))){
+     return reply(400,{error:'Enter a positive Run# that can be incremented.'});
+    }
     let beforeStart;
     if(starting&&b.timing!==undefined){
      const fpga=config(b.timing);
@@ -384,8 +388,18 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
     try{
      let result;
      if(starting){
+      const acquisitionRunFolder=currentAcquisitionFolder();
       await mcsStarter(target,setup,{beforeStart});
       result={listPath:setup.listPath};
+      if(runNumber!==undefined&&acquisitionRunFolder===currentAcquisitionFolder()){
+       result.nextRun=runNumber+1;
+       try{
+        await persistSettings({...settings,acquisitionRunFolder,
+         acquisitionDefaults:{...settings.acquisitionDefaults,run:result.nextRun}});
+       }catch(error){
+        result.runSaveError='Could not save the next Run# on the server. '+error.message;
+       }
+      }
      }else result=await mcsStopper(target,b?.fallback);
      mcsMonitor.refreshAfterAcquisitionChange();
      return reply(200,result);

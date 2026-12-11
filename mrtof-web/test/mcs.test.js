@@ -10,7 +10,23 @@ import {compile} from '../protocol.js';
 import {initializeMcsPlot, MCS_VIEW_REFRESH_MS, spectrumTrace, rateContextRegion, rateTraces, rateHoverValue, rateHistoryCsv} from '../public/mcs-spectrum.js';
 import {createMcsMonitor,createMcsRateHistory,MCS_REFRESH_MS} from '../mcs-monitor.js';
 import {readMrtofTemperature} from '../temperature-monitor.js';
-import {memoHeader} from '../public/acquisition.js';
+import {acquisitionTimingOverrides, memoHeader} from '../public/acquisition.js';
+
+test('acquisition timings scale PDT and injection close by the ion assigned to each TAG', () => {
+ const input={MTinjW:200,MTinjW2:250};
+ const settings={globalIon:{massToCharge:25},referenceIon:{massToCharge:100},
+  unknownIon:{massToCharge:25},pdtTime:4,injectionCloseTime:15};
+ const tags=[{role:'reference',delay:16000},{role:'analyte',delay:8000}];
+ assert.deepEqual(acquisitionTimingOverrides(input,settings,tags),{
+  overrides:{FT1eje2MTeje:16000,FT2eje2MTeje:8000,FT1eje2DT:8,
+   FT1eje2MTinj:-170,FT2eje2DT2:4,FT2eje2MTinj:-235},
+  fallback:[],
+ });
+ assert.deepEqual(acquisitionTimingOverrides(input,{...settings,pdtTime:NaN,injectionCloseTime:NaN},tags),{
+  overrides:{FT1eje2MTeje:16000,FT2eje2MTeje:8000},
+  fallback:['PDT','Inj. Open'],
+ });
+});
 
 const legacyHeader={
  tag0Eject:16228.796,tag1Eject:16228.796,cycleUs:120000,
@@ -18,12 +34,13 @@ const legacyHeader={
  analyte:{flightTime:16236.811,mass:84.911790,relativeTof:7,b:16.2218},
 };
 
-test('MCS writes list-header comments and verifies settings before starting once', async () => {
+test('MCS writes list-header comments and verifies active settings after starting once', async () => {
  const target={ip:'192.0.2.10',port:6342};
  const input={folder:'h:\\data\\261209\\runs\\',filename:'Rb85@100_1',sweeps:300000000,
-  bins:20000,binWidthNs:6.4,offsetUs:6318.144,header:legacyHeader,memo:'Beam tuned\nSecond note'};
+  bins:10000,binWidthNs:3.2,offsetUs:6318.144,header:legacyHeader,memo:'Beam tuned\nSecond note'};
  const setup=prepareMcsAcquisition(input);
  assert.equal(setup.listPath,input.folder+input.filename+'.lst');
+ assert.equal(setup.firstChannel,987210);
  assert.throws(()=>prepareMcsAcquisition({...input,filename:'bad\r\nstart'}),/Windows filename/);
  assert.throws(()=>prepareMcsAcquisition({...input,memo:'x'.repeat(361)}),/7 header lines/);
  assert.throws(()=>prepareMcsAcquisition({...input,memo:'Café'}),/printable ASCII/);
@@ -41,6 +58,7 @@ test('MCS writes list-header comments and verifies settings before starting once
  const requests=[];
  let running=false, mismatch=false, screenshotError=false;
  let activeFilename;
+ let includeTagDimension=true;
  function connect({host,port}){
   assert.deepEqual({host,port},{host:target.ip,port:target.port});
   const socket=new EventEmitter();
@@ -54,18 +72,21 @@ test('MCS writes list-header comments and verifies settings before starting once
     payload=statusBlock(30, Number(running));
    }else if(cmd===':T:0:'){
     payload=Buffer.alloc(476);
-    payload.writeUInt32LE(mismatch?16256:20096,0);
-    payload.writeUInt32LE(6,40);
-    payload.writeUInt32LE(5,84);
-    payload.writeDoubleLE(input.sweeps,168);
-    payload.writeDoubleLE(setup.firstChannel/4,176);
-    payload.writeUInt32LE(3,192);
-    payload.write(running && activeFilename !== undefined ? activeFilename : setup.mpaPath,220,'ascii');
+    payload.writeUInt32LE(running?(mismatch?20202:includeTagDimension?20096:20200):16256,0);
+    if(running&&!mismatch&&includeTagDimension)payload.writeUInt32LE(10048,36);
+    payload.writeUInt32LE(mismatch?6:5,40);
+    payload.writeUInt32LE(mismatch?1:5,84);
+    payload.writeDoubleLE(mismatch?10:input.sweeps,168);
+    payload.writeDoubleLE(mismatch?0:493605,176);
+    payload.writeUInt32LE(mismatch?1:2,192);
+    payload.writeUInt32LE(mismatch?1:0,196);
+    if(!mismatch)payload.write(running && activeFilename !== undefined ? activeFilename : setup.mpaPath,220,'ascii');
    }else if(cmd.startsWith(':W:') && screenshotError){
     payload=Buffer.from('Error: screenshot failed');
    }else if(cmd==='halt'){
     running=false;
    }else if(cmd==='start'){
+    activeFilename=undefined;
     running=true;
    }
    const header=Buffer.alloc(4);
@@ -77,16 +98,17 @@ test('MCS writes list-header comments and verifies settings before starting once
  }
  await startMcsAcquisition(target,setup,{connect,beforeStart:async()=>requests.push('FPGA activated')});
  assert.deepEqual(requests,[
-  ':2:0',':T:0:','range=20000','bitshift=6','fstchan='+setup.firstChannel,'swpreset=300000000',
-  'prena=5','mpaname='+setup.mpaPath,'savedata=3','autoinc=0',
+  ':2:0',':T:0:','bitshift=5','range=10000','fstchan='+setup.firstChannel,'swpreset=300000000',
+  'prena=5','mpaname='+setup.mpaPath,'savedata=2','autoinc=0',
   'cmline1='+input.folder+input.filename,
   'cmline2=TP:16228.796,16228.796,16228.796',
   'cmline3=R:16236.811,84.911790,T:16236.811,84.911790, P:120000',
   'cmline4=arbraxbxsr: 7.00000, 16.22180, 7.00000, 16.22180, 0.00000',
   'cmline5=Molecule: ','cmline6=noMF','cmline7=Beam tuned','cmline8=Second note',
   'cmline9=','cmline10=','cmline11=','cmline12=',
-  ':T:0:',':2:0','FPGA activated','start',':2:0',
+  ':2:0','FPGA activated','start',':2:0',':T:0:',
  ]);
+ includeTagDimension=false;
  const activePath='h:\\data\\261208\\runs\\Previous run';
  for(const [readback,expected] of [
   [activePath+'.mpa',activePath+'.png'],
@@ -128,8 +150,22 @@ test('MCS writes list-header comments and verifies settings before starting once
  });
  requests.length=0;
  mismatch=true;
- await assert.rejects(startMcsAcquisition(target,setup,{connect}),/readback does not match/);
- assert.ok(!requests.includes('start'));
+ await assert.rejects(startMcsAcquisition(target,setup,{
+  connect,beforeStart:()=>requests.push('FPGA activated'),
+ }),{message:[
+  'MCS readback does not match the requested acquisition settings.',
+  'Histogram bins per TAG (requested 10000, read back 10101)',
+  'Bin width (requested 3.2 ns, read back 6.4 ns)',
+  'Acquisition delay (requested 6318144 ns, read back 0 ns)',
+  'Sweep count (requested 300000000, read back 10)',
+  'Sweep preset (requested enabled, read back disabled)',
+  'Save mode (requested 2, read back 1)',
+  'Auto-increment (requested 0, read back 1)',
+  'Output filename (requested "'+setup.mpaPath+'", read back (empty))',
+  'The MCS acquisition was halted.',
+ ].join('\n')});
+ assert.deepEqual(requests.slice(-6),['FPGA activated','start',':2:0',':T:0:','halt',':2:0']);
+ assert.equal(running,false);
 });
 
 test('TVread4 H sends interval endpoints and decodes split float replies', async () => {
@@ -211,6 +247,9 @@ function statusBlock(runtimeSeconds=30, started=1) {
 
 test('MCS settings and TAG spectra match the pi-steerer wire formats', async () => {
  const counts = [0, 12, 256, 70000];
+ const taggedMap=settingsBlock(20096);
+ taggedMap.writeInt32LE(10048,36);
+ assert.equal(decodeMcsSettings(taggedMap).numberOfBins,10048);
  assert.deepEqual(decodeMcsSettings(settingsBlock()), {numberOfBins: 4, binWidthNs: 0.8, fstchan:1250, acquisitionDelayNs:4000, firstBinTimeNs: 4000});
  assert.throws(() => decodeMcsSettings(Buffer.alloc(20)), /Incomplete/);
  assert.throws(() => decodeMcsSettings(settingsBlock(-1)), /Invalid/);
@@ -335,7 +374,7 @@ test('MCS route uses saved settings, needs a token, and is isolated in simulatio
   assert.deepEqual(starts,[{target:{ip:'192.0.2.100',port:6342},setup:prepareMcsAcquisition(setup)}]);
   const {parameters}=JSON.parse((await request(live,'/seed.json')).body);
   const timing={ip:'192.0.2.101',port:4001,parameters:{
-   ...parameters,FT1eje2MTeje:parameters.FT2eje2MTeje,FT2eje2MTeje:parameters.FT1eje2MTeje,
+   ...parameters,alignRF:true,FT1eje2MTeje:parameters.FT2eje2MTeje,FT2eje2MTeje:parameters.FT1eje2MTeje,
   }};
   const preview=JSON.parse((await request(live,'/api/timing-preview',token,{parameters:timing.parameters})).body);
   const headerPreview=await request(live,'/api/mcs/header-preview',token,{setup,timing});
@@ -348,16 +387,20 @@ test('MCS route uses saved settings, needs a token, and is isolated in simulatio
   assert.match(commentCommands[2],new RegExp(' P:'+timing.parameters.M_Period+'$'));
   assert.deepEqual(fpgaCommands,[]);
   assert.equal(starts.length,1);
-  assert.equal((await request(live,'/api/mcs/start',token,{exec:true,setup,timing})).status,200);
+  const startedWithRun=await request(live,'/api/mcs/start',token,{exec:true,setup:{...setup,run:1},timing});
+  assert.equal(startedWithRun.status,200);
+  assert.deepEqual(JSON.parse(startedWithRun.body),{listPath:setup.folder+setup.filename+'.lst',nextRun:2});
   assert.deepEqual(starts[1].setup.commentCommands,commentCommands);
   assert.deepEqual([...registers],compile(preview).map(({address,value})=>[address,value]));
   assert.equal(fpgaCommands.filter(command=>command==='Z00\r\n').length,1);
   assert.equal(starts.length,2);
   fpgaCommands.length=0;
   corruptReadback=true;
-  const rejected=await request(live,'/api/mcs/start',token,{exec:true,setup,timing});
+  const rejected=await request(live,'/api/mcs/start',token,{exec:true,setup:{...setup,run:2},timing});
   assert.equal(rejected.status,502);
   assert.match(JSON.parse(rejected.body).error,/FPGA readback differs/);
+  const restarted=createApp({settingsFile});
+  assert.equal(JSON.parse((await request(restarted,'/api/session')).body).acquisitionDefaults.run,2);
   assert.equal(fpgaCommands.includes('Z00\r\n'),false);
   assert.equal(starts.length,2);
   const fallback={folder:setup.folder,filename:setup.filename};

@@ -493,7 +493,7 @@
         </div>
         <form id="timingReference">
           <div class="timing-reference-fields">
-            <label class="timing-reference-ion" title="Nuclide or composition used for the global calibration. Use NUBASE2020 notation such as Rb85, Ta180m, or 2C12:O16. Its mass and charge set the m/q baseline for scaling Analyte and Reference timings.">Reference Ion<input name="ion" spellcheck="false" value="Rb85" required></label>
+            <label class="timing-reference-ion" title="Nuclide or composition used for the global calibration. Use NUBASE notation such as Rb85, Ta180m, or 2C12:O16. Its mass and charge set the m/q baseline for scaling Analyte and Reference timings.">Reference Ion<input name="ion" spellcheck="false" value="Rb85" required></label>
             <label class="timing-reference-compact" title="Positive charge of the global reference ion, in elementary charges. Used to determine its mass-to-charge ratio.">Charge state (+e)
               <select name="charge" required><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
             </label>
@@ -549,6 +549,7 @@
     </header>
     <p id="acquisitionTimingStatus" role="status"></p>
     <div class="acquisition-timing-summary" id="acquisitionTimingSummary"></div>
+    <div id="acquisitionTimingParameters" class="duration-panel-scroll"></div>
     <div id="acquisitionTimingChart" class="chart-panel"></div>
     <details><summary>Calculated timing edges (µs)</summary><div id="acquisitionTimingEdges"></div></details>
   </dialog>
@@ -627,7 +628,7 @@
               <div class="param"><label for="shuntingDelay">Shunting delay (µs)</label><input inputmode="decimal" id="shuntingDelay" name="shuntingDelay" value="" title="shuntingDelay"></div>
               <div class="param"><label for="FTrfclk"      >FT Freq. (MHz)</label><input inputmode="decimal" id="FTrfclk"       name="FTrfclk"       value="" title="FTrfclk"></div>
               <div class="param"><label for="shuntingCycles">RF cycles</label><input type="number" id="shuntingCycles" readonly></div>
-              <label class="rf-alignment" title="Fit each FT RF burst to whole RF cycles before shunting. Ejection times are quantized to the 5 ns FPGA clock."><input id="alignRF" name="alignRF" type="checkbox"> Align FT RF bursts</label>
+              <label class="rf-alignment" title="Fit each FT RF burst to whole RF cycles before shunting. Ejection times are quantized to the 5 ns FPGA clock."><input id="alignRF" name="alignRF" type="checkbox" checked> Align FT RF bursts</label>
             </div>
 
             <div class="tag-timings">

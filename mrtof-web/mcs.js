@@ -2,12 +2,15 @@ import net from 'node:net';
 import {win32} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {config} from './protocol.js';
-import {mcsStartUnitNs} from './public/acquisition-numbers.js';
+import {mcsDelayStepNs,mcsFirstChannel} from './public/acquisition-numbers.js';
 import {mcsHeaderCommands} from './public/acquisition.js';
 
 export const MCS_PORT = 6342;
 const SEGMENT_BINS = 1000;
+const HISTOGRAM_BIN_TOLERANCE = 100;
 const MAX_DISPLAY_BINS = 1_000_000;
+// DATSETTING bit 1 writes the list file. Bit 0 would also auto-save spectra on Halt.
+const LIST_FILE_SAVE_MODE = 2;
 
 // Legacy MCS_Client.cpp sends a 4097-byte ASCII command buffer, followed
 // by a response consisting of a BE byte count and a command-specific payload.
@@ -75,7 +78,7 @@ export function prepareMcsAcquisition(input = {}, timing) {
      Math.abs(binWidthNs - 0.1 * 2 ** shift) > 1e-9) throw Error('Select a supported MCS bin width.');
  if (!Number.isSafeInteger(bins) || bins < 1 || bins > MAX_DISPLAY_BINS ||
      !Number.isSafeInteger(sweeps) || sweeps < 1) throw Error('Enter valid positive histogram and sweep counts.');
- const firstChannel = Math.floor(offsetUs * 1000 / mcsStartUnitNs);
+ const firstChannel = mcsFirstChannel(offsetUs);
  if (!Number.isFinite(offsetUs) || !Number.isSafeInteger(firstChannel) ||
      firstChannel < 0 || firstChannel > 0x7fffffff) throw Error('Invalid MCS acquisition delay.');
  const header=timing?{...input.header,tag0Eject:timing.FT1eje2MTeje,
@@ -147,25 +150,13 @@ export async function startMcsAcquisition(target, setup, {connect = net.createCo
  const previous = await readSettings();
  if (previous.length < 476) throw Error('MCS settings reply lacks the data-file settings.');
  const presets = (previous.readUInt32LE(84) | 4) >>> 0;
+ // Set the bin width before entering the range in bins at that width.
  for (const value of [
-  `range=${setup.bins}`, `bitshift=${setup.shift.toString(16)}`, `fstchan=${setup.firstChannel}`,
+  `bitshift=${setup.shift.toString(16)}`, `range=${setup.bins}`, `fstchan=${setup.firstChannel}`,
   `swpreset=${setup.sweeps}`, `prena=${presets.toString(16)}`, `mpaname=${setup.mpaPath}`,
-  'savedata=3', 'autoinc=0', ...setup.commentCommands,
+  `savedata=${LIST_FILE_SAVE_MODE}`, 'autoinc=0', ...setup.commentCommands,
  ]) await command(value);
 
- const configured = await readSettings();
- const actual = decodeMcsSettings(configured);
- const filename = readMcsFilename(configured);
- // The MCS can round the requested range up to a multiple of 128 bins.
- const roundedBins = Math.ceil(setup.bins / 128) * 128;
- if (configured.length < 476 || (actual.numberOfBins !== setup.bins && actual.numberOfBins !== roundedBins) ||
-     Math.abs(actual.binWidthNs - setup.binWidthNs) > 1e-9 ||
-     Math.abs(actual.acquisitionDelayNs - setup.firstChannel * mcsStartUnitNs) > Math.max(mcsStartUnitNs, actual.binWidthNs) ||
-     configured.readDoubleLE(168) !== setup.sweeps || !(configured.readUInt32LE(84) & 4) ||
-     (configured.readUInt32LE(192) & 7) !== 3 || configured.readUInt32LE(196) !== 0 ||
-     win32.normalize(filename).toLowerCase() !== setup.mpaPath.toLowerCase()) {
-  throw Error('MCS readback does not match the requested acquisition settings.');
- }
  if (await isRunning()) throw Error('The MCS began acquiring before Start was sent.');
  await beforeStart?.();
  try {
@@ -174,21 +165,76 @@ export async function startMcsAcquisition(target, setup, {connect = net.createCo
  } catch (error) {
   throw Error('Could not confirm the MCS start. Check the MCS before trying again. ' + error.message);
  }
+
+ try {
+  verifyMcsAcquisition(await readSettings(), setup);
+ } catch (error) {
+  try {
+   await command('halt');
+   if (!await waitForRunning(false, 40)) throw Error('The MCS still reports an active acquisition.');
+  } catch (haltError) {
+   throw Error(error.message + '\nCould not confirm that the MCS halted. ' + haltError.message);
+  }
+  throw Error(error.message + '\nThe MCS acquisition was halted.');
+ }
 }
 
-// Match pi-steerer/NodeJS/server.mjs (readMcsSettings/serveMcsSpectrum):
+function verifyMcsAcquisition(configured, setup) {
+ if (configured.length < 476) {
+  throw Error(`Incomplete MCS readback. Expected at least 476 bytes, received ${configured.length}.`);
+ }
+ const actual = readMcsSpectrumSettings(configured);
+ const filename = readMcsFilename(configured);
+ const binsPerTag = actual.binsPerTag ?? actual.numberOfBins / 2;
+ const requestedDelayNs = setup.firstChannel * mcsDelayStepNs;
+ const delayToleranceNs = Math.max(mcsDelayStepNs, actual.binWidthNs);
+ const sweeps = configured.readDoubleLE(168);
+ const sweepPresetEnabled = Boolean(configured.readUInt32LE(84) & 4);
+ const saveMode = configured.readUInt32LE(192) & 7;
+ const autoIncrement = configured.readUInt32LE(196);
+ const mismatches = [];
+ function compare(matches, label, requested, received) {
+  if (!matches) mismatches.push(`${label} (requested ${requested}, read back ${received})`);
+ }
+ compare(Number.isSafeInteger(binsPerTag) && Math.abs(binsPerTag - setup.bins) <= HISTOGRAM_BIN_TOLERANCE,
+  'Histogram bins per TAG', setup.bins, binsPerTag);
+ compare(Math.abs(actual.binWidthNs - setup.binWidthNs) <= 1e-9,
+  'Bin width', `${setup.binWidthNs} ns`, `${actual.binWidthNs} ns`);
+ compare(Math.abs(actual.acquisitionDelayNs - requestedDelayNs) <= delayToleranceNs,
+  'Acquisition delay', `${Number(requestedDelayNs.toPrecision(12))} ns`,
+  `${Number(actual.acquisitionDelayNs.toPrecision(12))} ns`);
+ compare(sweeps === setup.sweeps, 'Sweep count', setup.sweeps, sweeps);
+ compare(sweepPresetEnabled, 'Sweep preset', 'enabled', 'disabled');
+ compare(saveMode === LIST_FILE_SAVE_MODE, 'Save mode', LIST_FILE_SAVE_MODE, saveMode);
+ compare(autoIncrement === 0, 'Auto-increment', 0, autoIncrement);
+ compare(win32.normalize(filename).toLowerCase() === setup.mpaPath.toLowerCase(),
+  'Output filename', `"${setup.mpaPath}"`, filename ? `"${filename}"` : '(empty)');
+ if (mismatches.length) {
+  throw Error('MCS readback does not match the requested acquisition settings.\n' + mismatches.join('\n'));
+ }
+}
+
+// Match pi-steerer/NodeJS/server.mjs (readMcsSettings/serveMcsSpectrum).
 // :T:0: returns the shared settings for both TAG spectra.
-export function decodeMcsSettings(payload, first = 0) {
- if (payload.length < 184) throw Error('Incomplete MCS acquisition settings: ' + payload.length + ' bytes');
- const numberOfBins = payload.readInt32LE(0);
- if (numberOfBins < 1) throw Error('Invalid MCS spectrum length: ' + numberOfBins);
+function readMcsSpectrumSettings(payload) {
+ const displayLength = payload.readInt32LE(0);
+ const xBins = payload.readInt32LE(36);
+ // Tagged maps report the combined display length and a separate per-row x dimension.
+ const binsPerTag = xBins > 0 && displayLength % xBins === 0 ? xBins : null;
+ const numberOfBins = binsPerTag ?? displayLength;
  const shift = payload.readUInt32LE(40) & 0xff;
  const binWidthNs = 0.1 * 2 ** shift;
  // BOARDSETTING.fstchan is stored at one quarter of the acquisition
- // delay in bin units (legacy MCS_Client.cpp). The Steerer plot used
- // a further factor of 1/2, which halves our absolute TOF offset.
+ // delay in bin units (legacy MCS_Client.cpp).
  const fstchan = payload.readDoubleLE(176);
  const acquisitionDelayNs = 4 * fstchan * binWidthNs;
+ return {numberOfBins, binsPerTag, shift, binWidthNs, fstchan, acquisitionDelayNs};
+}
+
+export function decodeMcsSettings(payload, first = 0) {
+ if (payload.length < 184) throw Error('Incomplete MCS acquisition settings: ' + payload.length + ' bytes');
+ const {numberOfBins, shift, binWidthNs, fstchan, acquisitionDelayNs} = readMcsSpectrumSettings(payload);
+ if (numberOfBins < 1) throw Error('Invalid MCS spectrum length: ' + numberOfBins);
  const firstBinTimeNs = acquisitionDelayNs + first * binWidthNs;
  // A signed start offset is valid; do not reject it simply for being negative.
  if (!Number.isFinite(firstBinTimeNs) ||

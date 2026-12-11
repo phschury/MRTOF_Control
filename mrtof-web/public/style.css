@@ -1316,6 +1316,7 @@ input[data-acquisition-number].pending-write[data-outside-margin] { border-color
 }
 .daq-heading button { width: auto; }
 .daq-actions { margin-top: 14px; flex-wrap: wrap; align-items: flex-end; }
+#acquisitionRunStatus { white-space: pre-line; overflow-wrap: anywhere; }
 .daq-actions span { color: #43566b; font-weight: 600; }
 .daq-actions button { width: auto; background: #194d72; color: white; }
 
@@ -1337,6 +1338,8 @@ input[data-acquisition-number].pending-write[data-outside-margin] { border-color
 #acquisitionDiagnosticsItems { overflow-wrap: anywhere; }
 .acquisition-timing-header h2, .acquisition-timing-header p { margin: 0 0 4px; }
 .acquisition-timing-header button { width: auto; }
+.acquisition-duration-preview { margin-top: 12px; }
+.acquisition-duration-preview input.acquisition-timing-override { background: #fff3c4; }
 #acquisitionTimingChart { height: 440px; margin-block: 12px; }
 .acquisition-timing-summary {
   display: grid;

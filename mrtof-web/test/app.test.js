@@ -1139,7 +1139,9 @@ test('reconstruct identifiable durations and leave ambiguous inputs absent',asyn
 
 test('BN2-veto API previews formula edges without staging or replacing basic parameters', async()=>{
  let deviceCalls=0;
- const server=createApp({live:true,transport:async()=>{deviceCalls++;throw Error('Unexpected device traffic');}});
+ const dir=await mkdtemp(join(tmpdir(),'mrtof-bn2-preview-'));
+ const server=createApp({live:true,settingsFile:join(dir,'settings.json'),
+  transport:async()=>{deviceCalls++;throw Error('Unexpected device traffic');}});
  const port=await listen(server);
  try {
   const base=`http://127.0.0.1:${port}`;
@@ -1189,6 +1191,7 @@ test('BN2-veto API previews formula edges without staging or replacing basic par
   assert.equal(deviceCalls,0);
  } finally {
   await close(server);
+  await rm(dir,{recursive:true,force:true});
  }
 });
 
