@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {mkdtemp, writeFile, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, writeFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {decodeMcsSettings, decodeMcsAcquisitionStatus, prepareMcsAcquisition, readMcsSpectrum, startMcsAcquisition, stopMcsAcquisition} from '../mcs.js';
 import {createApp} from '../server.js';
 import {compile} from '../protocol.js';
-import {initializeMcsPlot, MCS_VIEW_REFRESH_MS, spectrumTrace, rateContextRegion, rateTraces, rateHoverValue, rateHistoryCsv} from '../public/mcs-spectrum.js';
+import {initializeMcsPlot, markerLabelOffsets, MCS_VIEW_REFRESH_MS, spectrumTrace, rateContextRegion, rateTraces, rateHoverValue, rateHistoryCsv} from '../public/mcs-spectrum.js';
 import {createMcsMonitor,createMcsRateHistory,MCS_REFRESH_MS} from '../mcs-monitor.js';
 import {readMrtofTemperature} from '../temperature-monitor.js';
 import {acquisitionTimingOverrides, memoHeader} from '../public/acquisition.js';
@@ -466,6 +466,136 @@ test('MCS route uses saved settings, needs a token, and is isolated in simulatio
  } finally { await rm(dir,{recursive:true,force:true}); }
 });
 
+test('nearby marker labels stagger vertically and return to center when zoomed apart',()=>{
+ const markers=[
+  {tof:100,label:'<sup>85</sup>Rb<sup>+</sup>@1035 laps'},
+  {tof:102,label:'<sup>86</sup>Rb<sup>+</sup>@1029 laps'},
+  {tof:180,label:'<sup>87</sup>Rb<sup>+</sup>@1023 laps'},
+ ];
+ assert.deepEqual(markerLabelOffsets(markers,[90,190],800,400),[12,-12,0]);
+ assert.deepEqual(markerLabelOffsets(markers,[95,105],800,400),[0,0,0]);
+});
+
+test('detached spectrum Show uses the plotted TAG role and keeps markers independently', async () => {
+ const nubase=await readFile(new URL('../public/nubase_4.mas20.txt',import.meta.url),'utf8');
+ let deleteMarker,capturedPointer;
+ const plotEvents=new Map();
+ const plot={
+  addEventListener:(event,listener)=>{plotEvents.set(event,listener);},
+  ownerDocument:{addEventListener(){}},
+  _fullLayout:{yaxis:{_length:300}},
+  setPointerCapture(id){capturedPointer=id;},
+  hasPointerCapture(id){return capturedPointer===id;},
+  releasePointerCapture(){capturedPointer=undefined;},
+  focus(){},
+ };
+ const button={},output={};
+ const ionMarkerMenu={
+  hidden:true,style:{},offsetWidth:100,offsetHeight:30,
+  parentElement:{getBoundingClientRect:()=>({left:0,top:0,width:600,height:400})},
+  querySelector:()=>({focus(){},addEventListener:(_event,listener)=>{deleteMarker=listener;}}),
+ };
+ let submit,channel=1,version=0;
+ let setup={tag0Role:'reference',laps:125,unknownNuclide:'Cs133',unknownCharge:1};
+ const ionForm={
+  elements:{ion:{value:'2C12:O16'},charge:{value:'2'}},
+  querySelector:tag=>tag==='button'?button:output,
+  addEventListener:(_event,listener)=>{submit=listener;},
+ };
+ const fetcher=async url=>{
+  if(url==='/nubase_4.mas20.txt')return {ok:true,text:async()=>nubase};
+  const data=url==='/api/session'?{
+   token:'test',acquisitionDefaults:setup,
+   mcsEjectionTimes:[16223,16223],
+   timingReference:{ion:'Rb85',charge:1,referenceTime:16231.5156,referenceLaps:1000,bValue:16.216493,noLapTime:15.6226},
+  }:{
+   version:++version,mode:'live',channel,
+   spectrum:{channel,firstBinTimeNs:2548000,binWidthNs:2000,numberOfBins:2,counts:[1,2]},
+  };
+  return {ok:true,json:async()=>data};
+ };
+ const {refresh}=initializeMcsPlot({plot,status:{},ionForm,ionMarkerMenu,detachedSpectrum:true,fetcher,schedule(){},
+  plotly:{react:async(element,_traces,layout)=>{element.layout=layout;}}});
+ await new Promise(resolve=>setImmediate(resolve));
+ await submit({preventDefault(){}});
+ const [marker]=plot.layout.shapes;
+ const [label]=plot.layout.annotations;
+ assert.equal(label.text,'<sup>12</sup>C<sub>2</sub><sup>16</sup>O<sup>2+</sup>@323 laps');
+ assert.equal(label.x,marker.x0);
+ assert.equal(label.y,0.5);
+ assert.equal(label.xanchor,'center');
+ assert.equal(label.yanchor,'middle');
+ assert.equal(label.bgcolor,'#fff');
+ assert.equal(marker.x0,marker.x1);
+ assert.ok(Math.abs(marker.x0-2549.568833)<1e-6);
+ assert.match(output.textContent,/323 laps/);
+ await refresh();
+ assert.deepEqual(plot.layout.shapes,[marker]);
+ channel=0;
+ await refresh();
+ assert.deepEqual(plot.layout.shapes,[]);
+ assert.deepEqual(plot.layout.annotations,[]);
+ assert.equal(output.textContent,'');
+ setup={...setup,laps:1035,unknownNuclide:'Rb85',unknownCharge:1,unknownPosition:0.5};
+ ionForm.elements.ion.value='Rb85';
+ ionForm.elements.charge.value='1';
+ await submit({preventDefault(){}});
+ assert.match(output.textContent,/1035 laps/);
+ assert.equal(plot.layout.annotations[0].text,'<sup>85</sup>Rb<sup>+</sup>@1035 laps');
+ assert.ok(Math.abs(plot.layout.shapes[0].x0-16799.092855)<1e-6);
+ channel=1;
+ await refresh();
+ assert.deepEqual(plot.layout.shapes,[marker]);
+ await submit({preventDefault(){}});
+ assert.equal(plot.layout.shapes.length,2);
+ ionForm.elements.ion.value='o16;2c12';
+ ionForm.elements.charge.value='2';
+ await submit({preventDefault(){}});
+ assert.equal(plot.layout.shapes.length,2);
+ assert.equal(plot.layout.annotations.length,2);
+ let transform=null;
+ const annotationElement={
+  dataset:{index:'1'},
+  getBoundingClientRect:()=>({height:20}),
+  getAttribute:()=>transform,
+  setAttribute:(_name,value)=>{transform=value;},
+  removeAttribute:()=>{transform=null;},
+ };
+ const pointer={target:{closest:()=>annotationElement},button:0,pointerId:1,clientY:160,
+  preventDefault(){},stopImmediatePropagation(){}};
+ plotEvents.get('pointerdown')(pointer);
+ plotEvents.get('pointermove')({...pointer,clientY:85});
+ assert.match(transform,/translate\(0,-75\)/);
+ await plotEvents.get('pointerup')({...pointer,clientY:85});
+ const secondLabel=plot.layout.annotations[1];
+ assert.equal(secondLabel.y,0.75);
+ assert.equal(secondLabel.yshift,0);
+ assert.equal(secondLabel.x,plot.layout.shapes[1].x0);
+ assert.equal(transform,null);
+ plotEvents.get('contextmenu')({target:{closest:()=>({dataset:{index:'0'}})},clientX:100,clientY:100,
+  preventDefault(){},stopImmediatePropagation(){}});
+ assert.equal(ionMarkerMenu.hidden,false);
+ await deleteMarker();
+ assert.equal(ionMarkerMenu.hidden,true);
+ assert.equal(plot.layout.shapes.length,1);
+ assert.deepEqual(plot.layout.annotations,[secondLabel]);
+ await refresh();
+ assert.deepEqual(plot.layout.annotations,[secondLabel]);
+ setup={...setup,tag0Role:'analyte',referenceNuclide:'Cs133',referenceCharge:2,referencePosition:0.7};
+ ionForm.elements.ion.value='Rb85';
+ ionForm.elements.charge.value='1';
+ await submit({preventDefault(){}});
+ assert.equal(plot.layout.shapes.length,1);
+ assert.match(output.textContent,/915 laps/);
+ assert.ok(Math.abs(plot.layout.shapes[0].x0-14853.032854)<1e-6);
+ assert.equal(plot.layout.annotations[0].y,0.75);
+ channel=0;
+ await refresh();
+ await submit({preventDefault(){}});
+ assert.match(output.textContent,/1035 laps/);
+ assert.ok(Math.abs(plot.layout.shapes[0].x0-16799.092855)<1e-6);
+});
+
 test('browser refreshes cached state, preserves spectrum zoom and labels stale data', async () => {
  let interval, poll, fail=false, simulation=false, version=0, binWidthNs=0.8;
  const plot={},status={},selector={value:'0',addEventListener(){}};
@@ -796,19 +926,28 @@ test('browser uses the server rate history and forwards TAG/range changes and Re
  assert.deepEqual(ratePlot.data[1].y,[]);
 
  const detachedPlot=control(''),detachedStatus={},detachedNote={};
+ const detachedClear={...control(''),focus(){}};
+ detachedPlot.ownerDocument=ratePlot.ownerDocument;
  const detachedView=initializeMcsPlot({ratePlot:detachedPlot,rateStatus:detachedStatus,latestRateRead:detachedNote,fetcher,
+  detachedRate:true,rateMenu,clearHistoryButton:detachedClear,
   plotly:{react:async(element,traces)=>{element.data=traces;}},schedule(){}});
  await ready();
  assert.deepEqual(detachedPlot.data[0].y,[]);
  assert.equal(detachedNote.textContent,'Waiting for a rate read…');
- points=[{elapsed:1,rate:8,driftNs:2,fit:{centerUs:16224.1}}];version++;
+ points=[{sampleTimeUtc:'2026-12-08T00:00:30.000Z',elapsed:1,rate:8,driftNs:2,fit:{centerUs:16224.1}}];version++;
  await detachedView.refresh();
  assert.equal(detachedNote.textContent,'Rate 8.00 events/s · Fit center 16224.100000 µs');
  assert.deepEqual(detachedPlot.data[0].y,[8]);
  assert.deepEqual(detachedPlot.data[1].y,[2]);
- points=[...points,{elapsed:1.5,rate:0}];version++;
+ const postCount=posts.length;
+ detachedClear.events.click();
+ await ready();
+ assert.equal(posts.length,postCount);
+ assert.deepEqual(detachedPlot.data[0].y,[]);
+ points=[...points,{sampleTimeUtc:'2026-12-08T00:01:00.000Z',elapsed:1.5,rate:0}];version++;
  await detachedView.refresh();
  assert.equal(detachedNote.textContent,'Rate 0.00 events/s · Fit center —');
+ assert.deepEqual(detachedPlot.data[0].y,[0]);
 });
 
 test('plot marks a partial refresh and shows acquisition delay without filling gaps', async()=>{

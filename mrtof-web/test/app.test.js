@@ -16,6 +16,53 @@ import {createTrapPresetStore} from '../trap-presets.js';
 const seed=JSON.parse(await readFile(new URL('../public/seed.json',import.meta.url)));
 const listen=s=>new Promise(r=>s.listen(0,'127.0.0.1',()=>r(s.address().port)));
 const close=s=>new Promise(r=>s.close(r));
+test('committed timing updates reach two control streams and replay after reconnect',async()=>{
+ const server=createApp();
+ const handle=server.listeners('request')[0];
+ const streams=[];
+ async function request(url,body,headers={}){
+  const res=Object.assign(new EventEmitter(),{
+   writes:[],
+   writeHead(status){this.status=status;},
+   write(data){this.writes.push(data);},
+   end(data){this.body=JSON.parse(data);},
+  });
+  await handle({url,method:body?'POST':'GET',headers:{host:'localhost',...headers},
+   async *[Symbol.asyncIterator](){yield JSON.stringify(body);}},res);
+  return res;
+ }
+ async function subscribe(){
+  const response=await request('/api/acquisition/events?controls=1');
+  streams.push(response);
+  return response;
+ }
+ const updates=res=>res.writes.filter(write=>write.startsWith('event: control\n'))
+  .map(write=>JSON.parse(write.split('\n')[1].slice('data: '.length)));
+ try{
+  const first=await subscribe(),second=await subscribe();
+  const {token}= (await request('/api/session')).body;
+  const {parameters}= (await request('/api/parameters')).body;
+  parameters.M_Period++;
+  const headers={'x-mrtof-token':token,'content-type':'application/json','x-mrtof-client':'first'};
+  const rejected=await request('/api/calculate',{parameters:{...parameters,M_Period:-1}},headers);
+  assert.equal(rejected.status,400);
+  assert.deepEqual(updates(second),[]);
+  const accepted=await request('/api/calculate',{parameters},headers);
+  assert.equal(accepted.status,200);
+  const [change]=updates(first);
+  assert.equal(change.key,'timing');
+  assert.equal(change.origin,'first');
+  assert.equal(change.value.parameters.M_Period,parameters.M_Period);
+  assert.deepEqual(updates(second),[change]);
+  second.emit('close');
+  parameters.M_Period++;
+  await request('/api/calculate',{parameters},headers);
+  const latest=updates(first).at(-1);
+  assert.equal(latest.value.parameters.M_Period,parameters.M_Period);
+  assert.deepEqual(updates(second),[change]);
+  assert.deepEqual(updates(await subscribe()),[latest]);
+ }finally{for(const stream of streams)stream.emit('close');}
+});
 test('Linux defaults to the wired IPv4 address and falls back to loopback',()=>{
  const wifi={address:'192.0.2.20',family:'IPv4',internal:false};
  const wired={address:'192.0.2.10',family:'IPv4',internal:false};
@@ -1283,6 +1330,51 @@ test('acknowledged FPGA writes preserve their exact parameters through restart',
   assert.equal(restore.restoredSent,true);
   assert.ok(restore.lastSentAt>0);
   assert.equal(deviceCalls,2);
+ }finally{
+  await Promise.all(servers.map(close));
+  await rm(dir,{recursive:true});
+ }
+});
+
+test('Timing Controls save individual defaults across restart without contacting the FPGA',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'mrtof-timing-defaults-'));
+ const settingsFile=join(dir,'settings.json');
+ const servers=[];
+ let deviceCalls=0;
+ async function start(live){
+  const server=createApp({live,settingsFile,transport:async()=>{deviceCalls++;}});
+  servers.push(server);
+  const base=`http://127.0.0.1:${await listen(server)}/api/`;
+  const {token}=await (await fetch(base+'session')).json();
+  return {
+   load:async route=>(await fetch(base+route)).json(),
+   save:(name,value)=>fetch(base+'timing-default',{
+    method:'POST',headers:{'Content-Type':'application/json','X-MRTOF-Token':token},
+    body:JSON.stringify({name,value}),
+   }),
+  };
+ }
+ try{
+  const live=await start(true);
+  assert.deepEqual((await live.load('parameters?restore=1')).timingDefaults,{});
+  const submitted={FT1DTW:12.123,shuntingDelay:0.377,toffset:-0.013,FTrfclk:4.253,alignRF:false,vetoR:null};
+  const edits={...submitted,FT1DTW:12.125,shuntingDelay:0.375,toffset:-0.015};
+  for(const [name,value] of Object.entries(submitted)){
+   const result=await live.save(name,value);
+   assert.equal(result.status,200);
+   assert.deepEqual(await result.json(),{name,value:edits[name]});
+  }
+  assert.equal((await live.save('FT1DTW',null)).status,400);
+  assert.equal((await live.save('shuntingCycles',12)).status,400);
+  assert.deepEqual(JSON.parse(await readFile(settingsFile)).timingDefaults,edits);
+  const restarted=await start(true);
+  for(const route of ['parameters','parameters?restore=1']){
+   const loaded=await restarted.load(route);
+   assert.deepEqual(loaded.timingDefaults,edits);
+   assert.deepEqual(loaded.parameters,seed.parameters);
+  }
+  assert.deepEqual((await (await start(false)).load('parameters')).timingDefaults,{});
+  assert.equal(deviceCalls,0);
  }finally{
   await Promise.all(servers.map(close));
   await rm(dir,{recursive:true});

@@ -10,7 +10,22 @@
 </head>
 <body class="mcs-detached-spectrum">
   <main class="mcs-plot-panel">
+    <form id="mcsSpectrumIonForm" class="mcs-spectrum-ion-form">
+      <label for="mcsSpectrumIon">Molecule</label>
+      <input id="mcsSpectrumIon" name="ion" placeholder="2C12:O16" title="NUBASE notation, e.g. Rb85, Ta180m or 2C12:O16" spellcheck="false" required>
+      <label for="mcsSpectrumCharge">Charge state</label>
+      <select id="mcsSpectrumCharge" name="charge">
+        <option value="1">1+</option>
+        <option value="2">2+</option>
+        <option value="3">3+</option>
+      </select>
+      <button type="submit">Show</button>
+      <output for="mcsSpectrumIon mcsSpectrumCharge"></output>
+    </form>
     <div id="mcsSpectrumPlot" aria-label="Current time-of-flight spectrum. Control-drag to select ROI; right-click for fitting." tabindex="0" aria-haspopup="menu"></div>
+    <div id="mcsIonMarkerMenu" class="mcs-context-menu" role="menu" aria-label="Ion marker" hidden>
+      <button type="button" role="menuitem">Delete marker</button>
+    </div>
     <div id="mcsFitPanel" class="mcs-fit-panel" role="group" aria-label="DEG peak fit" hidden>
       <div class="mcs-fit-panel-header">
         <button id="mcsCloseFitPanel" type="button" aria-label="Close fit results panel">[x]</button>
@@ -25,7 +40,8 @@
         <div><dt title="Fraction of fitted DEG counts in excess of the complete Gaussian with the same height and sigma">Skewness</dt><dd id="mcsFitSkewness"></dd></div>
       </dl>
     </div>
-    <div id="mcsFitMenu" class="mcs-context-menu mcs-fit-menu" role="menu" aria-label="Spectrum ROI" hidden>
+    <div id="mcsFitMenu" class="mcs-context-menu mcs-fit-menu" role="menu" aria-label="Spectrum options" hidden>
+      <button id="mcsToggleSpectrumScale" type="button" role="menuitem">Log scale</button>
       <span class="mcs-roi-hint">Ctrl-drag to select ROI</span>
       <button id="mcsClearRoi" type="button" role="menuitem">Clear ROI</button>
       <button id="mcsFitRoi" type="button" role="menuitem">Fit ROI</button>

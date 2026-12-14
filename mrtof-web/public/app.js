@@ -1,12 +1,13 @@
-import { acquisitionTimingOverrides } from './acquisition.js';
+import { acquisitionTimingOverrides, calibratedNoLapTime } from './acquisition.js';
 import {basicTimingSlots,vetoTimingSlots} from './calculator.js';
-import {durationsFromTicks} from './durations.js';
+import {durationsFromTicks,roundTimingInput} from './durations.js';
 import {chartFromReadback} from './readback.js';
 import {plotTiming} from './timing-plot.js';
 import {renderFpgaTimings} from './timing-table.js';
 import {createDeviceVersionController} from './device-preferences.js';
 import {acquisitionNumber} from './acquisition-numbers.js';
 const $=id=>document.getElementById(id);
+const controlClient=Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
 const pages=[...document.querySelectorAll('[data-page]')];
 const tabs=[...document.querySelectorAll('.system-tabs a')];
 
@@ -223,26 +224,15 @@ if(session.timingReference){
  }
 }
 const {noLapTime,bValue,referenceLaps,referenceTime}=timingReferenceForm.elements;
-let useCalculatedNoLap=noLapTime.value==='';
 function updateNoLapTime(){
- const expected=acquisitionNumber(referenceTime.value)-acquisitionNumber(referenceLaps.value)*acquisitionNumber(bValue.value);
- const hasExpected=Number.isFinite(expected);
- if(useCalculatedNoLap)noLapTime.value=hasExpected?String(Number(expected.toFixed(8))):'';
- const entered=acquisitionNumber(noLapTime.value);
- const outsideMargin=hasExpected&&Number.isFinite(entered)&&
-  Math.abs(entered-expected)>Math.abs(expected)*0.1;
- noLapTime.toggleAttribute('data-outside-margin',outsideMargin);
+ const expected=calibratedNoLapTime({
+  referenceTime:acquisitionNumber(referenceTime.value),
+  referenceLaps:acquisitionNumber(referenceLaps.value),
+  bValue:acquisitionNumber(bValue.value),
+ });
+ noLapTime.value=Number.isFinite(expected)?String(Number(expected.toFixed(8))):'';
 }
-timingReferenceForm.addEventListener('input',event=>{
- if(event.target===noLapTime)useCalculatedNoLap=false;
- updateNoLapTime();
-});
-noLapTime.addEventListener('blur',()=>{
- if(noLapTime.value===''){
-  useCalculatedNoLap=true;
-  updateNoLapTime();
- }
-});
+timingReferenceForm.addEventListener('input',updateNoLapTime);
 updateNoLapTime();
 timingReferenceForm.addEventListener('submit',event=>event.preventDefault());
 if(session.devicePreferences){
@@ -277,10 +267,11 @@ let legacyMa;
 let savedRfWait;
 const rfWait=$('rf2acc');
 const alignRF=$('alignRF');
-const durationInputs=[...$('durations').elements].filter(input=>input.name&&input!==alignRF);
+const durationInputs=[...$('durations').elements].filter(input=>input.tagName==='INPUT'&&input.name&&input!==alignRF);
 const editableInputs=[$('ip'),$('port'),...durationInputs];
 
-function stepAtDigit(value,index,step,isAddress){
+function stepAtDigit(value,index,step,input){
+ const isAddress=input.id==='ip';
  const pattern=isAddress?/[0-9]+/g:/[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)/g;
  const part=Array.from(value.matchAll(pattern)).find(match=>index>=match.index&&index<match.index+match[0].length);
  if(!part)return {value,shift:0};
@@ -290,7 +281,8 @@ function stepAtDigit(value,index,step,isAddress){
  const decimal=original.indexOf('.');
  const fraction=decimal<0?0:original.length-decimal-1;
  const digits=original.replace('.','');
- const result=BigInt(digits)+BigInt(step)*10n**places;
+ const isNanosecondDigit=input.name&&input.name!=='FTrfclk'&&decimal>=0&&index-part.index-decimal===3;
+ const result=BigInt(digits)+BigInt(isNanosecondDigit?5*step:step)*10n**places;
  if(isAddress&&result<0n)return {value,shift:0};
  const sign=result<0n?'-':original.startsWith('+')?'+':'';
  const width=Math.max(fraction+1,digits.replace(/^[+-]/,'').length);
@@ -314,7 +306,7 @@ function editDigit(event){
   input.value=input.id==='ip'&&step<0?'9':String(step);
   input.setSelectionRange(input.value.length,input.value.length);
  }else{
-  const updated=stepAtDigit(value,index,step,input.id==='ip');
+  const updated=stepAtDigit(value,index,step,input);
   if(updated.value===value)return;
   input.value=updated.value;
   input.setSelectionRange(position+updated.shift,position+updated.shift);
@@ -330,6 +322,15 @@ function numericValue(input){
  const value=input.value.trim();
  if(value==='')return null;
  return /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value)?Number(value):NaN;
+}
+
+function roundDurationEdit(input){
+ const value=numericValue(input);
+ const rounded=roundTimingInput(input.name,value);
+ if(!Object.is(rounded,value)){
+  input.value=String(rounded);
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+ }
 }
 
 function shuntingCycles(delay,frequency){
@@ -366,6 +367,33 @@ function parameters(){
   ...(swapLptRoles ? {swapLptRoles:true} : {}),
   ...(vetoR===null&&vetoT===null ? {} : {vetoR,vetoT})};
 }
+function validateTimingInputs(parameters){
+ const problems=[];
+ const vetoEnabled=Object.hasOwn(parameters,'vetoR');
+ for(const input of durationInputs){
+  const name=input.name;
+  if(!vetoEnabled&&(name==='vetoR'||name==='vetoT'))continue;
+  const value=numericValue(input);
+  const invalidFrequency=name==='FTrfclk'&&Number.isFinite(value)&&value<=0;
+  if(Number.isFinite(value)&&!invalidFrequency)continue;
+  const labelIDs=input.getAttribute('aria-labelledby');
+  const label=labelIDs
+   ? labelIDs.split(/\s+/).map(id=>$(id).textContent.trim()).join(' ')
+   : input.labels[0]?.textContent.trim();
+  const field=label&&label!==name ? `${label} (${name})` : name;
+  const reason=invalidFrequency ? 'must be greater than zero'
+   : value===null ? 'blank' : `"${input.value}" is not a finite number`;
+  problems.push(`${field} (${reason})`);
+ }
+ if(!Number.isFinite(parameters.Ma))problems.push('Legacy parameter Ma (missing or invalid in the loaded settings)');
+ const delay=numericValue($('shuntingDelay'));
+ if(!Number.isFinite(parameters.rfoff2eje)&&Number.isFinite(delay)&&parameters.FTrfclk>0&&Number.isFinite(parameters.FTrfclk)){
+  problems.push('RF cycles (rfoff2eje) (Shunting delay × FT Freq. is outside the numeric range)');
+ }
+ if(problems.length){
+  throw Error('Check these Timing Controls values. '+problems.join(', ')+'.');
+ }
+}
 function gate(){for(const name of buttons)$(name).disabled=busy; $('writeFPGAButton').disabled=busy||!writeReady; $('activate').disabled=busy||!stageID;}
 function invalidate(){
  durationRevision++;
@@ -376,11 +404,11 @@ function invalidate(){
 }
 function message(text,{error=false}={}){$('status').textContent=text;$('status').dataset.error=String(error);}
 async function request(path,body){
- let res;try{res=await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json','X-MRTOF-Token':session.token},body:JSON.stringify(body)}:{});}catch{throw Error('Cannot reach the Node.js web server. Check its terminal, restart it if needed, then refresh this page.');}
+ let res;try{res=await fetch('/api/'+path,body?{method:'POST',headers:{'Content-Type':'application/json','X-MRTOF-Token':session.token,'X-MRTOF-Client':controlClient},body:JSON.stringify(body)}:{});}catch{throw Error('Cannot reach the Node.js web server. Check its terminal, restart it if needed, then refresh this page.');}
  let data;try{data=await res.json();}catch{throw Error(`Web server returned HTTP ${res.status} with an unreadable response.`);}
  if(!res.ok){const error=Error(data.error||`HTTP ${res.status}`);error.diagnostic=data;throw error;}return data;
 }
-async function action(fn){if(busy)return;busy=true;gate();try{await fn();}catch(e){stageID=null;message(e.message,{error:true});}finally{busy=false;gate();}}
+async function action(fn){if(busy)return;busy=true;gate();try{await fn();}catch(e){stageID=null;message(e.message,{error:true});}finally{busy=false;gate();applyQueuedTiming();}}
 export const acquisitionDefaults = session.acquisitionDefaults ?? {};
 export function saveAcquisitionDefault(name,value) {
  return request('acquisition/default',{name,value});
@@ -561,45 +589,63 @@ async function saveToFile(){
  if(before!==snapshot())throw Error('Inputs changed during save.');
  await display(data);
  if(before!==snapshot())throw Error('Inputs changed during save.');
+ for(const input of [...durationInputs,alignRF])input.classList.remove('pending-write');
  stageID=null;
  stagedSnapshot=null;
  message('Parameters calculated and saved to settings.json.');
 }
-async function load(remember=false){
- const data=await request(remember ? 'parameters?restore=1' : 'parameters');
+async function load(remember=false,remote){
+ const data=remote??await request(remember ? 'parameters?restore=1' : 'parameters');
+ const edited=new Set(remote?[...durationInputs,alignRF].filter(input=>input.classList.contains('pending-write')):[]);
  const {Ma,rfoff2eje,FTrfclk,alignRF:alignmentEnabled,swapLptRoles,...physical}=data.parameters;
  lptRoles[0].value=swapLptRoles ? 'reference' : 'analyte';
  lptRoles[1].value=swapLptRoles ? 'analyte' : 'reference';
  const rest=swapLptRoles ? swapLptDurations(physical) : physical;
- alignRF.checked=alignmentEnabled!==false;
+ if(!edited.has(alignRF))alignRF.checked=alignmentEnabled!==false;
  if(remember)rest.rf2acc=data.localRfWait??rest.rf2acc;
  legacyMa=Ma;
- savedRfWait=rest.rf2acc;
  const delay=rfoff2eje/FTrfclk;
+ const defaults=data.timingDefaults??{};
+ for(const input of [...durationInputs,alignRF])if(!edited.has(input))input.classList.remove('pending-write');
  for(const [name,value] of Object.entries({vetoR:'',vetoT:'',...rest,FTrfclk,shuntingDelay:Number(delay.toPrecision(12))})){
   const input=$(name);
+  if(edited.has(input))continue;
   input.value=value;
   input.classList.remove('unrecovered');
  }
- loadedShunting={delay:numericValue($('shuntingDelay')),frequency:FTrfclk,cycles:rfoff2eje};
+ for(const input of durationInputs){
+  if(!edited.has(input)&&Object.hasOwn(defaults,input.name))input.value=defaults[input.name]??'';
+ }
+ if(!edited.has(alignRF)&&Object.hasOwn(defaults,'alignRF'))alignRF.checked=defaults.alignRF;
+ savedRfWait=edited.has(rfWait)?(defaults.rf2acc??rest.rf2acc):numericValue(rfWait);
+ loadedShunting={delay:Number(delay.toPrecision(12)),frequency:FTrfclk,cycles:rfoff2eje};
  updateShuntingCycles();
  invalidate();
  const before=snapshot();
  const restored=remember ? await restoreReadback(data) : null;
+ let previewError;
  if(restored){
   current=data;
  }else{
-  const displayed=alignmentEnabled===undefined
-   ? await request('timing-preview',{parameters:{...data.parameters,alignRF:true}})
-   : data;
+  let displayed=data;
+  try{
+   if(Object.keys(defaults).length||alignmentEnabled===undefined){
+    displayed=await request('timing-preview',{parameters:parameters()});
+   }
+  }catch(error){
+   if(!Object.keys(defaults).length)throw error;
+   previewError=error.message;
+  }
   await display(displayed);
  }
  if(before!==snapshot())throw Error('Inputs changed while loading server parameters');
  if(restored){
-  applyReadbackDurations(restored);
+  applyReadbackDurations(restored,defaults);
   message('Last FPGA readback restored. Use Test Timing before writing.');
+ }else if(previewError){
+  message('Saved Timing Controls loaded. Preview could not be updated: '+previewError,{error:true});
  }else{
-  const source=data.restoredSent ? 'Last sent parameters restored.' : 'Server parameters loaded.';
+  const source=data.restoredSent&&!Object.keys(defaults).length ? 'Last sent parameters restored.' : 'Server parameters loaded.';
   message(source+' Use Test Timing before writing.');
  }
 }
@@ -609,20 +655,35 @@ function hasUnsavedRfWait(){
 function requireSavedRfWait(){
  if(hasUnsavedRfWait())throw Error('Press Enter in FT RF Settle Time to save the edit first.');
 }
-rfWait.addEventListener('keydown',event=>{
- if(event.key!=='Enter')return;
- event.preventDefault();
- if(event.repeat||!hasUnsavedRfWait())return;
- action(async()=>{
-  const value=numericValue(rfWait);
-  if(!Number.isFinite(value))throw Error('Enter a finite FT RF Settle Time value.');
-  const result=await request('rf-wait',{rf2acc:value});
-  savedRfWait=result.rf2acc;
-  invalidate();
-  if(hasUnsavedRfWait())message('Earlier FT RF Settle Time value saved. Press Enter to save the current edit.');
-  else message('FT RF Settle Time saved locally.');
+alignRF.addEventListener('input',()=>alignRF.classList.add('pending-write'));
+for(const input of [...durationInputs.filter(input=>!input.disabled),alignRF]){
+ if(input!==alignRF)input.addEventListener('change',()=>roundDurationEdit(input));
+ input.addEventListener('keydown',event=>{
+  if(event.key!=='Enter'||event.isComposing)return;
+  event.preventDefault();
+  if(event.repeat)return;
+  if(busy){
+   message('Another timing operation is running. Press Enter to retry.',{error:true});
+   return;
+  }
+  if(input!==alignRF)roundDurationEdit(input);
+  void action(async()=>{
+   const readValue=()=>input===alignRF ? input.checked : numericValue(input);
+   const value=readValue();
+   if(typeof value!=='boolean'&&!Number.isFinite(value)&&!(value===null&&['vetoR','vetoT'].includes(input.name))){
+    throw Error('Enter a finite timing value.');
+   }
+   await request('timing-default',{name:input.name,value});
+   if(input===rfWait)savedRfWait=value;
+   if(Object.is(readValue(),value)){
+    input.classList.remove('pending-write');
+    message('Timing value saved to settings.json. Use Test Timing before writing.');
+   }else{
+    message('Earlier timing value saved. Press Enter to save the current edit.');
+   }
+  });
  });
-});
+}
 $('durations').addEventListener('submit',e=>e.preventDefault());
 $('durations').addEventListener('input',()=>{
  updateShuntingCycles();
@@ -641,12 +702,9 @@ for(const [index,select] of lptRoles.entries()){
 $('testTiming').onclick=()=>action(async()=>{
  invalidate();
  if(!current)throw Error('Click Load File before testing timing.');
- requireSavedRfWait();
  const input=parameters();
- if(Object.hasOwn(input,'vetoR')&&![input.vetoR,input.vetoT].every(Number.isFinite)){
-  throw Error('Enter both veto margins as numbers, or leave both blank');
- }
- if(Object.values(input).some(value=>typeof value!=='boolean'&&!Number.isFinite(value)))throw Error('Enter a finite number for every duration parameter.');
+ validateTimingInputs(input);
+ requireSavedRfWait();
  const revision=durationRevision;
  const data=await request('calculate',{parameters:input});
  if(revision!==durationRevision)throw Error('Parameters changed. Run Test Timing again.');
@@ -684,14 +742,10 @@ $('writeFPGAButton').onclick=()=>action(async()=>{
   message(`${result.message} FPGA readback matches. Activate (Z00) is ready.`);
  }
 });
-function applyReadbackDurations(reconstructed){
+function applyReadbackDurations(reconstructed,defaults={}){
  if(lptRoles[0].value==='reference')reconstructed=swapLptDurations(reconstructed);
  for(const input of durationInputs){
-  if(input.name==='rf2acc'){
-   input.classList.remove('unrecovered');
-   continue;
-  }
-  if(input.name==='FTrfclk'){
+  if(input.name==='rf2acc'||input.name==='FTrfclk'||Object.hasOwn(defaults,input.name)){
    input.classList.remove('unrecovered');
    continue;
   }
@@ -736,4 +790,45 @@ $('readFPGAButton').onclick=()=>action(async()=>{
  }finally{$('readFPGAButton').textContent='Read FPGA';}
 });
 $('activate').onclick=()=>action(async()=>{if(stagedSnapshot!==snapshot())throw Error('Parameters or target changed. Write to FPGA again.');if(prompt('Z00 applies staged memory. Type ACTIVATE to proceed.')!=='ACTIVATE')return;const id=stageID;stageID=null;stagedSnapshot=null;const result=await request('activate',{...target(),id,confirm:'ACTIVATE'});message(result.message);});
+let queuedTiming,queuedReadback;
+function applyQueuedTiming(){
+ if(busy)return;
+ if(queuedTiming){
+  const data=queuedTiming;
+  queuedTiming=null;
+  void action(()=>load(false,data));
+ }else if(queuedReadback){
+  const data=queuedReadback;
+  queuedReadback=null;
+  const selected=target();
+  if(current&&data.ip===selected.ip&&data.port===selected.port)void action(()=>showReadback(data,current));
+ }
+}
+
+export function receiveControlUpdate({key,value,origin}){
+ if(origin===controlClient){
+  if(key==='timing')queuedTiming=null;
+  if(key==='fpga-readback'||key==='fpga-stage')queuedReadback=null;
+  return;
+ }
+ if(key==='timing'){
+  queuedTiming=value;
+  applyQueuedTiming();
+ }else if(key==='preferences'){
+  const before=target();
+  showDevicePreferences(value);
+  if(JSON.stringify(before)!==JSON.stringify(target())){stageID=null;stagedSnapshot=null;gate();}
+ }else if(key==='mount'){
+  mountInput.value=value;
+ }else if(key==='fpga-stage'){
+  queuedReadback=null;
+  stageID=null;
+  stagedSnapshot=null;
+  gate();
+ }else if(key==='fpga-readback'){
+  queuedReadback=value;
+  applyQueuedTiming();
+ }
+ window.dispatchEvent(new CustomEvent('mrtof-control-update',{detail:{key,value}}));
+}
 await action(()=>load(true));

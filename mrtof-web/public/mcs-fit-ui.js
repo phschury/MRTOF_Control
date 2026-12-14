@@ -67,7 +67,8 @@ export function fitMetricText(result) {
 }
 
 export function createMcsFitUI({plot,menu,clearButton,clearFitButton,fitButton,panel,closePanelButton,handle,refitButton,
- panelStatus,metricList,metricFields,redraw,requestFit,onRoiChange=()=>{},localRoi=false,detachButton,onDetach}) {
+ panelStatus,metricList,metricFields,redraw,requestFit,onRoiChange=()=>{},localRoi=false,detachButton,onDetach,
+ scaleButton,getScale,onToggleScale}) {
  let state,roi=null,result=null,fitReadKey=null,drag=null,revision=0,serial=0,pending=false,fitError='';
  let panelPosition=null,panelDrag=null,panelDismissed=false;
  const doc=plot.ownerDocument;
@@ -177,13 +178,14 @@ export function createMcsFitUI({plot,menu,clearButton,clearFitButton,fitButton,p
  }
  function openMenu(x,y) {
   const bounds=menu.parentElement.getBoundingClientRect();
+  if(scaleButton)scaleButton.textContent=getScale()==='log'?'Linear scale':'Log scale';
   clearButton.disabled=!roi;
   clearFitButton.hidden=!result;
   fitButton.disabled=pending||!roi||!state?.spectrum||!!state.error;
   menu.hidden=false;
   menu.style.left=Math.max(0,Math.min(x-bounds.left,bounds.width-menu.offsetWidth))+'px';
   menu.style.top=Math.max(0,Math.min(y-bounds.top,bounds.height-menu.offsetHeight))+'px';
-  (fitButton.disabled?(clearButton.disabled?detachButton??plot:clearButton):fitButton).focus();
+  (fitButton.disabled?(clearButton.disabled?scaleButton??detachButton??plot:clearButton):fitButton).focus();
  }
  function endDrag(event,commit) {
   if(!drag||event.pointerId!==drag.pointerId)return;
@@ -239,6 +241,11 @@ export function createMcsFitUI({plot,menu,clearButton,clearFitButton,fitButton,p
  clearButton.addEventListener('click',clear);
  clearFitButton.addEventListener('click',clearFit);
  detachButton?.addEventListener('click',()=>{closeMenu();onDetach();});
+ scaleButton?.addEventListener('click',()=>{
+  closeMenu();
+  plot.focus();
+  onToggleScale();
+ });
  closePanelButton.addEventListener('click',()=>{
   panelDismissed=true;
   renderPanel();

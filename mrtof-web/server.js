@@ -12,7 +12,7 @@ import {connectNas,nasAdminRequest} from './connect-nas.js';
 import {calculate} from './public/calculator.js';
 import {lookupIon,parseNubase} from './public/acquisition.js';
 import {acquisitionNumberRules,timingReferenceNumberRules,validAcquisitionNumber} from './public/acquisition-numbers.js';
-import {durationsFromTicks} from './public/durations.js';
+import {durationsFromTicks,roundTimingInput} from './public/durations.js';
 import {chartFromReadback} from './public/readback.js';
 import {previewBN2VetoRegisters} from './bn2-veto.js';
 import {createTrapPresetStore} from './trap-presets.js';
@@ -70,7 +70,8 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
  });
  const presetRoutes=new Map([['/api/trap-presets',trapPresets],['/api/mrtof-presets',mrtofPresets]]);
 
- let trapDacReadInFlight=null,trapDacWriteInFlight=false,mcsFitInFlight=false;
+ let trapDacReadInFlight=null,trapDacWriteInFlight=false;
+ let mcsFitQueue=Promise.resolve();
 
  const urlHost=host.includes(':') ? `[${host}]` : host;
  const allowedHosts=new Set(['127.0.0.1','localhost',urlHost.toLowerCase()]);
@@ -107,6 +108,9 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
   return {target,connections};
  }
  const startupParameters=()=>(live ? settings.parameters : settings.simulationParameters??settings.parameters)??seed.parameters;
+ // Store panel values in display units, independently of validated FPGA parameters.
+ const timingDefaultsKey=live?'timingDefaults':'simulationTimingDefaults';
+ const timingDefaults=()=>settings[timingDefaultsKey]??{};
  const lastSentParameters=()=>live ? settings.lastSentParameters : settings.lastSimulatedParameters??settings.simulationParameters;
  let parameters={...startupParameters()};
  const settingsPath=settingsFile instanceof URL ? fileURLToPath(settingsFile) : settingsFile;
@@ -121,7 +125,10 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
    if(sent){
     next.lastSentParameters=input;
     next.lastSentAt=Date.now();
-   }else delete next.simulationParameters;
+   }else{
+    delete next.simulationParameters;
+    delete next[timingDefaultsKey];
+   }
   }
   await persistSettings(next);
  }
@@ -202,6 +209,18 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
   lookupIon(timingReferenceMasses,ion,charge);
  }
  const acquisitionClients=new Set();
+ const controlClients=new Set(),controlUpdates=new Map();
+ function sendControlUpdate(response,update){
+  response.write('event: control\ndata: '+JSON.stringify(update)+'\n\n');
+ }
+ function publishControl(key,value,origin){
+  const previous=controlUpdates.get(key);
+  if(previous&&JSON.stringify(previous.value)===JSON.stringify(value))return;
+  const update={key,value,origin,id:randomUUID()};
+  controlUpdates.delete(key);
+  controlUpdates.set(key,update);
+  for(const response of controlClients)sendControlUpdate(response,update);
+ }
  let acquisitionFolder, acquisitionTimer;
  function currentAcquisitionFolder(){
   const now=new Date();
@@ -224,14 +243,19 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
    const requestHost=(req.headers.host||'').toLowerCase().replace(/:\d+$/,'');
    if(!allowedHosts.has(requestHost))return reply(403,{error:'Host header does not match the configured server'});
    if(req.method==='GET') {
-    if(req.url==='/api/acquisition/events'||req.url==='/api/acquisition/output-folder'){
+    if(req.url==='/api/acquisition/events'||req.url==='/api/acquisition/output-folder'||req.url==='/api/acquisition/events?controls=1'){
      res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});
      publishAcquisitionFolder(res);
-     if(req.url==='/api/acquisition/events')res.write('event: diagnostics\ndata: []\n\n');
+     if(req.url!=='/api/acquisition/output-folder')res.write('event: diagnostics\ndata: []\n\n');
+     if(req.url==='/api/acquisition/events?controls=1'){
+      for(const update of controlUpdates.values())sendControlUpdate(res,update);
+      controlClients.add(res);
+     }
      acquisitionClients.add(res);
      acquisitionTimer??=setInterval(publishAcquisitionFolder,1000).unref();
      res.on('close',()=>{
       acquisitionClients.delete(res);
+      controlClients.delete(res);
       if(!acquisitionClients.size){
        clearInterval(acquisitionTimer);
        acquisitionTimer=undefined;
@@ -239,7 +263,7 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
      });
      return;
     }
-    if(req.url==='/api/parameters')return reply(200,preview(parameters));
+    if(req.url==='/api/parameters')return reply(200,{...preview(parameters),timingDefaults:timingDefaults()});
     if(req.url==='/api/parameters?restore=1'){
      const sent=lastSentParameters();
      const local=startupParameters();
@@ -248,6 +272,7 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
       restoredSent:!!sent,
       lastSentAt:live ? settings.lastSentAt : settings.lastSimulatedAt,
       localRfWait:local.rf2acc,
+      timingDefaults:timingDefaults(),
      });
     }
     if(req.url==='/api/session')return reply(200,{
@@ -289,22 +314,27 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
    }
    const presetPath=req.url?.replace(/\/(load|delete)$/, '');
    const presetStore=presetRoutes.get(presetPath);
-   if(req.method!=='POST'||(!presetStore&&!['/api/acquisition/default','/api/mcs/spectrum','/api/mcs/fit','/api/mcs/header-preview','/api/mcs/start','/api/mcs/stop','/api/mcs/plot-png','/api/data-server-mount','/api/connect-nas','/api/trap-dac/read','/api/trap-dac/write','/api/trap-dac/write-all','/api/trap-dac-connections','/api/device-preferences','/api/timing-reference','/api/hv/calibration','/api/hv/write','/api/hv/read','/api/stage','/api/read','/api/activate','/api/calculate','/api/timing-preview','/api/save','/api/rf-wait'].includes(req.url)))return reply(404,{error:'Not found'});
+   if(req.method!=='POST'||(!presetStore&&!['/api/acquisition/default','/api/mcs/spectrum','/api/mcs/fit','/api/mcs/header-preview','/api/mcs/start','/api/mcs/stop','/api/mcs/plot-png','/api/data-server-mount','/api/connect-nas','/api/trap-dac/read','/api/trap-dac/write','/api/trap-dac/write-all','/api/trap-dac-connections','/api/device-preferences','/api/timing-reference','/api/hv/calibration','/api/hv/write','/api/hv/read','/api/stage','/api/read','/api/activate','/api/calculate','/api/timing-preview','/api/save','/api/timing-default','/api/rf-wait'].includes(req.url)))return reply(404,{error:'Not found'});
    if(req.headers['x-mrtof-token']!==token||!req.headers['content-type']?.startsWith('application/json'))return reply(403,{error:'Invalid session token or content type. Refresh this page if the server was restarted.'});
    const requestLimit=req.url==='/api/mcs/plot-png'?12*1024*1024:20000;
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>requestLimit)throw Error('Request too large');}const b=JSON.parse(raw);
+   const origin=req.headers['x-mrtof-client'];
+   const publish=(key,value)=>publishControl(key,value,origin);
+   const publishTiming=()=>publish('timing',{...preview(parameters),timingDefaults:timingDefaults()});
    if(req.url==='/api/acquisition/default'){
     const {name}=b??{};
     let {value}=b??{};
     if(typeof name!=='string')return reply(400,{error:'Invalid acquisition setting.'});
     const ionField=['unknownNuclide','referenceNuclide','ion'].includes(name);
-    const group=Object.hasOwn(acquisitionNumberRules,name)||name==='unknownNuclide'||name==='referenceNuclide'
+    const group=Object.hasOwn(acquisitionNumberRules,name)||name==='unknownNuclide'||name==='referenceNuclide'||name==='tag0Role'
      ?'acquisitionDefaults':Object.hasOwn(timingReferenceNumberRules,name)||name==='ion'?'timingReference':null;
     if(!group)return reply(400,{error:'Invalid acquisition setting.'});
     if(ionField){
      if(typeof value!=='string'||!value.trim())return reply(400,{error:'Enter a nuclide or isotope composition.'});
      value=value.trim();
      await validateAcquisitionIon(value);
+    }else if(name==='tag0Role'){
+     if(value!=='analyte'&&value!=='reference')return reply(400,{error:'Select Analyte or Reference for TAG0.'});
     }else if(!validAcquisitionNumber(value,(group==='acquisitionDefaults'?acquisitionNumberRules:timingReferenceNumberRules)[name])){
      return reply(400,{error:'Invalid acquisition numeric value.'});
     }
@@ -315,6 +345,8 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
       ...(name==='run'?{acquisitionRunFolder:currentAcquisitionFolder()}:{})};
      if(name==='referenceTime'&&value!==settings.timingReference?.referenceTime)delete next.scaledTimingWarning;
      await persistSettings(next);
+     publish('acquisition:'+name,{value,scaledTimingWarning:settings.scaledTimingWarning===true,
+      ...(name==='run'?{folder:currentAcquisitionFolder()}:{})});
      return reply(200,{name,value,...(name==='referenceTime'?{scaledTimingWarning:settings.scaledTimingWarning===true}:{})});
     }finally{busy=false;}
    }
@@ -336,6 +368,7 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
     busy=true;
     try{
      await persistSettings({...settings,dataServerMountPoint:mountPoint,dataServerFilesystem:verified?.mount??null});
+     publish('mount',mountPoint);
      return reply(200,{mountPoint});
     }finally{busy=false;}
    }
@@ -352,7 +385,11 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
     await writeFile(path,image,{flag:'wx'});
     return reply(201,{path});
    }
-   if(req.url==='/api/mcs/spectrum')return reply(200,mcsMonitor.select(b));
+   if(req.url==='/api/mcs/spectrum'){
+    const state=mcsMonitor.select(b);
+    publish('mcs',state.version);
+    return reply(200,state);
+   }
    if(req.url==='/api/mcs/header-preview'){
     const setup=prepareMcsAcquisition(b?.setup,b?.timing?.parameters);
     return reply(200,{commentCommands:setup.commentCommands});
@@ -374,6 +411,8 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
      const words=compile(preview(b.timing.parameters));
      beforeStart=async()=>{
       staged=null;
+      controlUpdates.delete('fpga-readback');
+      publish('fpga-stage',{target:fpga,revision:randomUUID()});
       try{
        await writeTimingWords(fpga,words);
        await verifyTimingWords(fpga,words);
@@ -396,23 +435,24 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
        try{
         await persistSettings({...settings,acquisitionRunFolder,
          acquisitionDefaults:{...settings.acquisitionDefaults,run:result.nextRun}});
+        publish('acquisition:run',{value:result.nextRun,folder:acquisitionRunFolder});
        }catch(error){
         result.runSaveError='Could not save the next Run# on the server. '+error.message;
        }
       }
      }else result=await mcsStopper(target,b?.fallback);
      mcsMonitor.refreshAfterAcquisitionChange();
+     publish('mcs',randomUUID());
      return reply(200,result);
     }catch(error){
      return reply(502,{error:error.message});
     }finally{busy=false;}
    }
    if(req.url==='/api/mcs/fit'){
-    if(mcsFitInFlight)return reply(409,{error:'A peak fit is already running. Try again when it finishes.'});
     const fitRequest=prepareMcsFit(mcsMonitor.snapshot(),b);
-    mcsFitInFlight=true;
-    try{return reply(200,await runMcsFit(fitRequest));}
-    finally{mcsFitInFlight=false;}
+    const fit=mcsFitQueue.then(()=>runMcsFit(fitRequest));
+    mcsFitQueue=fit.catch(()=>{});
+    return reply(200,await fit);
    }
    if(req.url==='/api/trap-dac/write'){
     if(!trapVoltageFieldIds.includes(b?.fieldId))throw Error('Unknown trap voltage field.');
@@ -428,6 +468,7 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
     try{
      const result=await trapDacWriter(target,address.dac,address.channel,setpoint);
      if(!Number.isFinite(result?.readback)||result.setpoint!==setpoint)throw Error('Invalid write/readback result.');
+     publish('trap:'+b.fieldId,setpoint);
      return reply(200,{mode:'live',fieldId:b.fieldId,dac:address.dac,channel:address.channel,setpoint,readback:result.readback});
     }catch(error){
      return reply(502,{error:'Trap DAC write failed ('+target.ip+':'+target.port+'): '+error.message});
@@ -471,6 +512,7 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
       if(!Number.isFinite(result?.readback)||result.setpoint!==setpoint)throw Error('Invalid write/readback result.');
       const entry={fieldId,dac,channel,setpoint,readback:result.readback};
       results.push(entry);
+      publish('trap:'+fieldId,setpoint);
       sendProgress({completed:results.length,total:plan.length,entry});
      }
      if(streaming){
@@ -532,6 +574,7 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
      if(!readings||Object.keys(readings).length!==plan.length||plan.some(({fieldId})=>!Number.isFinite(readings[fieldId]))){
       throw Error('Incomplete trap DAC readback.');
      }
+     for(const [id,value] of Object.entries(readings))publish('trap:'+id,value);
      return finish(200,{mode:'live',readings,target,unassigned:trapVoltageFieldIds.length-plan.length});
     }catch(error){
      return finish(502,{error:'Trap DAC read failed ('+target.ip+':'+target.port+'): '+error.message});
@@ -544,13 +587,21 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
     busy=true;
     try{
      await persistSettings({...settings,trapDacConnections:connections});
+     for(const key of controlUpdates.keys())if(key.startsWith('trap:'))controlUpdates.delete(key);
+     publish('trap-connections',connections);
      return reply(200,{connections});
     }finally{busy=false;}
    }
    if(presetStore){
-    if(req.url===presetPath)return reply(201,{preset:await presetStore.save(b)});
+    if(req.url===presetPath){
+     const preset=await presetStore.save(b);
+     publish(presetPath,randomUUID());
+     return reply(201,{preset});
+    }
     if(req.url.endsWith('/load'))return reply(200,{preset:await presetStore.load(b?.id)});
-    return reply(200,{presets:await presetStore.delete(b?.id,b?.confirm)});
+    const presets=await presetStore.delete(b?.id,b?.confirm);
+    publish(presetPath,randomUUID());
+    return reply(200,{presets});
    }
    if(req.url==='/api/timing-reference'){
     const {ion,charge,injectionCloseTime,bValue,pdtTime,referenceLaps,referenceTime,noLapTime}=b?.timingReference??{};
@@ -574,6 +625,9 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
       referenceTime:referenceTime??settings.timingReference?.referenceTime};
      await persistSettings({...settings,timingReference,
       ...(b.scaledFromReference===true?{scaledTimingWarning:true}:{})});
+     for(const [name,value] of Object.entries(timingReference)){
+      if(value!==undefined)publish('acquisition:'+name,{value,scaledTimingWarning:settings.scaledTimingWarning===true});
+     }
      return reply(200,{timingReference,scaledTimingWarning:settings.scaledTimingWarning===true});
     }finally{busy=false;}
    }
@@ -606,7 +660,13 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
     if(busy)return reply(409,{error:'Another device or settings transaction is running. Try saving again.'});
     busy=true;
     try{
+     const old=settings.devicePreferences;
      await persistSettings({...settings,devicePreferences});
+     for(const key of controlUpdates.keys()){
+      if((key.startsWith('trap:')&&(old?.dacIP!==devicePreferences.dacIP||old?.dacPort!==devicePreferences.dacPort))||
+       (key.startsWith('hv:')&&(old?.mrtofHvIP!==devicePreferences.mrtofHvIP||old?.mrtofHvPort!==devicePreferences.mrtofHvPort)))controlUpdates.delete(key);
+     }
+     publish('preferences',devicePreferences);
      if(!versionOnly)void pollTemperatures();
      return reply(200,{devicePreferences});
     }finally{busy=false;}
@@ -628,7 +688,9 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
     hvWrite=Promise.allSettled([temperaturePoll,...[...hvReads.values()].map(snapshot=>snapshot.result)])
      .then(()=>writeAndReadKekVoltage(target,command));
     try{
-     return reply(200,{mode:'live',channel:b.channel,voltageV:await hvWrite});
+     const voltageV=await hvWrite;
+     publish('hv:'+b.channel,{target,voltageV});
+     return reply(200,{mode:'live',channel:b.channel,voltageV});
     }catch(error){
      return reply(502,{error:'KEK voltage not verified: '+error.message});
     }finally{
@@ -646,6 +708,7 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
      const listeners=new Set();
      const result=Promise.allSettled([temperaturePoll,hvWrite]).then(()=>readKekHv(target,(name,reading)=>{
       updates.set(name,reading);
+      publish('hv:'+name,{target,...reading});
       for(const listener of listeners)listener(name,reading);
      })).finally(()=>hvReads.delete(key));
      snapshot={updates,listeners,result};
@@ -679,6 +742,21 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
     }
    }
    if(Object.hasOwn(b,'parameters'))b.parameters=withSecondEjectionWidth(b.parameters);
+   if(req.url==='/api/timing-default'){
+    const {name,value:submitted}=b??{};
+    const value=roundTimingInput(name,submitted);
+    const valid=name==='alignRF' ? typeof value==='boolean'
+     : ['vetoR','vetoT'].includes(name) ? value===null||Number.isFinite(value)
+     : (name==='shuntingDelay'||(Object.hasOwn(seed.parameters,name)&&!['Ma','rfoff2eje','x1','extra'].includes(name)))&&Number.isFinite(value);
+    if(typeof name!=='string'||!valid)return reply(400,{error:'Invalid Timing Controls field or value.'});
+    if(busy)return reply(409,{error:'Another device or settings transaction is running. Press Enter to retry.'});
+    busy=true;
+    try{
+     await persistSettings({...settings,[timingDefaultsKey]:{...timingDefaults(),[name]:value}});
+     publishTiming();
+     return reply(200,{name,value});
+    }finally{busy=false;}
+   }
    if(req.url==='/api/rf-wait'){
     if(!Number.isFinite(b.rf2acc))throw Error('Enter a finite FT RF Settle Time value');
     if(busy)return reply(409,{error:'Another device or settings transaction is running'});
@@ -691,6 +769,7 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
     try{
      await persistSettings({...settings,[field]:startup});
      parameters=updated;
+     publishTiming();
      return reply(200,{rf2acc:b.rf2acc});
     }finally{busy=false;}
    }
@@ -707,7 +786,9 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
      busy=true;
      try{await saveSettings(b.parameters);}finally{busy=false;}
     }
-    parameters={...b.parameters};return reply(200,result);
+    parameters={...b.parameters};
+    publishTiming();
+    return reply(200,result);
    }
    if(req.url==='/api/stage'&&b.profile!==undefined&&b.profile!=='basic')throw Error('Only the basic profile can be staged');
    const target=config(b),key=JSON.stringify(target);
@@ -720,12 +801,16 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
      const matches=b.ticks.every((tick,slot)=>tick===candidate.ticks[slot]);
      if(!matches&&b.parameters!==undefined)throw Error('Timing values do not match the submitted parameters');
      staged=null;
+     controlUpdates.delete('fpga-readback');
+     publish('fpga-stage',{target,revision:randomUUID()});
      await writeTimingWords(target,words);
      staged={id:randomUUID(),key,words,verified:false};
      let message='Writes acknowledged.';
      if(matches){
       try{
        await saveSettings(candidate.parameters,{sent:true});
+       parameters={...candidate.parameters};
+       publishTiming();
        message='Writes acknowledged and parameters saved for restart.';
       }catch(error){
        message=`Writes acknowledged, but saving parameters failed (${error.code??error.message}).`;
@@ -753,10 +838,15 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
      const matches=!!staged&&staged.key===key&&staged.words.every(w=>words[w.address]===w.value);
      if(matches)staged.verified=true;
      const durations=durationsFromTicks(chartFromReadback(words,seed.outputs).ticks);
+     publish('fpga-readback',{...target,mode:live?'LIVE HARDWARE':'SIMULATION',timestamp:Date.now(),words});
     return reply(200,{words,durations,verified:matches,id:matches?staged.id:null,message:'Staged memory read; does not establish active output state.'});
     }
     if(!staged||staged.key!==key||staged.id!==b.id||!staged.verified||b.confirm!=='ACTIVATE')throw Error('Write and verify timings for this target, then confirm ACTIVATE');
-    staged=null;await run(target,['Z00\r\n']);return reply(200,{message:'Z00 sent once. Activation effect/completion is not verified.'});
+    staged=null;
+    controlUpdates.delete('fpga-readback');
+    publish('fpga-stage',{target,revision:randomUUID()});
+    await run(target,['Z00\r\n']);
+    return reply(200,{message:'Z00 sent once. Activation effect/completion is not verified.'});
    }finally{busy=false;}
   }catch(e){reply(e.httpStatus??400,{error:e.message,code:e.code||'REQUEST_ERROR',details:e.details});}
  });

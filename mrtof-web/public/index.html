@@ -30,7 +30,8 @@
           <div><dt title="Fraction of fitted DEG counts in excess of the complete Gaussian with the same height and sigma">Skewness</dt><dd id="mcsFitSkewness"></dd></div>
         </dl>
       </div>
-      <div id="mcsFitMenu" class="mcs-context-menu mcs-fit-menu" role="menu" aria-label="Spectrum ROI" hidden>
+      <div id="mcsFitMenu" class="mcs-context-menu mcs-fit-menu" role="menu" aria-label="Spectrum options" hidden>
+        <button id="mcsToggleSpectrumScale" type="button" role="menuitem">Log scale</button>
         <span class="mcs-roi-hint">Ctrl-drag to select ROI</span>
         <button id="mcsDetachSpectrum" type="button" role="menuitem">Detach plot</button>
         <button id="mcsClearRoi" type="button" role="menuitem">Clear ROI</button>
@@ -501,8 +502,8 @@
             <label class="timing-reference-compact" title="Pulsed drift tube timing recorded for the global reference calibration.">PDT time (µs)<input name="pdtTime" type="number" step="any" required></label>
           </div>
           <div class="timing-reference-fields">
-            <label class="timing-reference-compact" title="Global reference flight time at zero laps. The expected value is Calibration TOF minus Calibration laps × b-value. For each ion, this value is scaled by the square root of its m/q divided by the global reference m/q.">
-              <span>t<sub>no lap</sub> (µs)</span><input name="noLapTime" type="number" step="any" required>
+            <label class="timing-reference-compact" title="Global reference flight time at zero laps, calculated as Calibration TOF minus Calibration laps × b-value.">
+              <span>t<sub>no lap</sub> (µs)</span><input name="noLapTime" type="number" step="any" readonly>
             </label>
             <label class="timing-reference-compact" title="Time per lap for the global reference ion. Used to calculate its no-lap time and to scale the Analyte and Reference lap times.">b-value (µs/lap)<input name="bValue" type="number" step="any" value="16.216493" required></label>
             <label class="timing-reference-compact" title="Number of laps used when measuring the global reference calibration TOF.">Calibration laps<input name="referenceLaps" type="number" min="0" step="1" value="1000" required></label>
@@ -635,7 +636,7 @@
               <table>
                 <caption>
                   <span id="tag0-label">TAG0</span>
-                  <select id="tag0Role" aria-label="TAG0 role">
+                  <select id="tag0Role" name="tag0Role" aria-label="TAG0 role">
                     <option value="analyte" selected>(Analyte)</option>
                     <option value="reference">(Reference)</option>
                   </select>

@@ -1,5 +1,5 @@
-import { acquisitionDefaults, mcsAcquisitionAvailable, previewAcquisitionTiming, requestMcsAcquisition, requestMcsHeaderPreview, requestMcsStop, saveAcquisitionDefault, saveTimingReference, scaledTimingWarning } from './app.js';
-import { calculateAcquisition, lookupIon, memoHeader, memoHeaderLimits, parseNubase } from './acquisition.js';
+import { acquisitionDefaults, mcsAcquisitionAvailable, previewAcquisitionTiming, receiveControlUpdate, requestMcsAcquisition, requestMcsHeaderPreview, requestMcsStop, saveAcquisitionDefault, saveTimingReference, scaledTimingWarning } from './app.js';
+import { calculateAcquisition, defaultAcquisitionNuclide, defaultAnalyteLaps, defaultRelativePosition, defaultTofOffsetUs, lookupIon, memoHeader, memoHeaderLimits, parseNubase, tagIonRoles } from './acquisition.js';
 import { acquisitionNumber, acquisitionNumberRules, mcsBinWidths, relativePositionLimits, stepAcquisitionNumber, timingReferenceNumberRules, validAcquisitionNumber } from './acquisition-numbers.js';
 
 const setup = document.getElementById('daqSetup');
@@ -71,7 +71,7 @@ function ejectionTimeLabel() {
 }
 
 function relativePositionInput(group, name) {
-  input(group, name, 'Relative Position', 0.5, 'number',
+  input(group, name, 'Relative Position', defaultRelativePosition, 'number',
     `Fraction of one lap used to place ejection before the calculated arrival time. Allowed range: ${relativePositionLimits.min} to ${relativePositionLimits.max}.`);
   fields[name].min = relativePositionLimits.min;
   fields[name].max = relativePositionLimits.max;
@@ -98,9 +98,9 @@ function chargeSelect(group, name) {
 }
 
 const unknown = panel('Analyte', 'daq-unknown');
-input(unknown, 'unknownNuclide', 'Nuclide or composition', 'Rb85', 'text', ionHint);
+input(unknown, 'unknownNuclide', 'Nuclide or composition', defaultAcquisitionNuclide, 'text', ionHint);
 chargeSelect(unknown, 'unknownCharge');
-input(unknown, 'laps', 'Laps (i)', 100, 'number', 'Requested whole number of laps in the MRTOF. Used for both Analyte and Reference.');
+input(unknown, 'laps', 'Laps (i)', defaultAnalyteLaps, 'number', 'Requested whole number of laps in the MRTOF. Used for both Analyte and Reference.');
 relativePositionInput(unknown, 'unknownPosition');
 readout(unknown, 'unknownTime', 'Flight time (µs)', 4, flightTimeHint);
 readout(unknown, 'unknownOffset', ejectionTimeLabel(), 4, ejectHint);
@@ -108,7 +108,7 @@ readout(unknown, 'unknownB', 'b (µs/lap)', 6, lapTimeHint);
 readout(unknown, 'unknownRelativeTof', 'Relative ToF (µs)', 4, relativeTofHint);
 
 const reference = panel('Reference', 'daq-reference');
-input(reference, 'referenceNuclide', 'Nuclide or composition', 'Rb85', 'text', ionHint);
+input(reference, 'referenceNuclide', 'Nuclide or composition', defaultAcquisitionNuclide, 'text', ionHint);
 chargeSelect(reference, 'referenceCharge');
 readout(reference, 'referenceRunLaps', 'Laps (i)', 0, 'Mirrors the Analyte lap count. Edit Laps in the Analyte card.');
 relativePositionInput(reference, 'referencePosition');
@@ -126,7 +126,7 @@ for (const [prefix, group] of [['unknown', unknown], ['reference', reference]]) 
 
 panels.append(document.getElementById('daqGlobalReference'));
 const timingReferenceForm = document.getElementById('timingReference');
-for (const name of ['ion', 'charge', 'bValue', 'noLapTime', 'injectionCloseTime', 'pdtTime']) {
+for (const name of ['ion', 'charge', 'bValue', 'noLapTime', 'referenceTime', 'referenceLaps', 'injectionCloseTime', 'pdtTime']) {
   fields[name] = timingReferenceForm.elements.namedItem(name);
 }
 
@@ -217,7 +217,7 @@ const diagnosticsItems = document.getElementById('acquisitionDiagnosticsItems');
 const headerPreview = document.getElementById('acquisitionHeaderPreview');
 const diagnosticsReadouts = document.getElementById('acquisitionDiagnosticsReadouts');
 readout(diagnosticsReadouts, 'lowerOffset', 'Earliest ejection time (µs)', 4, 'Earlier of the Analyte and Reference ejection times. Used to set the MCS start delay.');
-input(diagnosticsReadouts, 't0', 't₀ (µs)', 0.62);
+input(diagnosticsReadouts, 't0', 't₀ (µs)', defaultTofOffsetUs);
 readout(diagnosticsReadouts, 'referenceAtLaps', 'TOF minus t₀ at i (µs)');
 readout(diagnosticsReadouts, 'unknownLow', 'Analyte window start (µs)');
 readout(diagnosticsReadouts, 'unknownHigh', 'Analyte window end (µs)');
@@ -236,7 +236,14 @@ document.getElementById('openAcquisitionDiagnostics').addEventListener('click', 
   void updateHeaderPreview();
 });
 
-const acquisitionEvents = new EventSource('/api/acquisition/events');
+const acquisitionEvents = new EventSource('/api/acquisition/events?controls=1');
+const controlRevisions = new Map();
+acquisitionEvents.addEventListener('control', event => {
+  const change = JSON.parse(event.data);
+  if (controlRevisions.get(change.key) === change.id) return;
+  controlRevisions.set(change.key, change.id);
+  receiveControlUpdate(change);
+});
 acquisitionEvents.addEventListener('diagnostics', event => {
   const entries = JSON.parse(event.data);
   const nodes = entries.flatMap(({ label, value }) => {
@@ -415,11 +422,16 @@ function updateExecMode() {
 
 exec.addEventListener('change', updateExecMode);
 const tagRoles = ['tag0Role', 'tag1Role'].map(id => document.getElementById(id));
-for (const [index, select] of tagRoles.entries()) {
-  select.addEventListener('change', () => {
-    tagRoles[1 - index].value = select.value === 'analyte' ? 'reference' : 'analyte';
-  });
-}
+const [tag0Role, tag1Role] = tagRoles;
+[tag0Role.value, tag1Role.value] = tagIonRoles(acquisitionDefaults.tag0Role);
+tag0Role.addEventListener('change', () => {
+  tag1Role.value = tagIonRoles(tag0Role.value)[1];
+});
+tag1Role.addEventListener('change', () => {
+  tag0Role.value = tagIonRoles(tag1Role.value)[1];
+  tag0Role.dispatchEvent(new Event('change', { bubbles: true }));
+});
+enableSaving(tag0Role, value => value, undefined, true);
 dialog.addEventListener('close', updateStart);
 updateExecMode();
 
@@ -608,7 +620,7 @@ for (const [name, rules] of Object.entries(acquisitionNumberRules)) {
   enableNumericEditing(field, rules);
 }
 for (const [name, rules] of Object.entries(timingReferenceNumberRules)) {
-  enableNumericEditing(timingReferenceForm.elements.namedItem(name), rules);
+  if (name !== 'noLapTime') enableNumericEditing(timingReferenceForm.elements.namedItem(name), rules);
 }
 
 const setGlobalFromReference = document.getElementById('setGlobalFromReference');
@@ -620,6 +632,24 @@ function showScaledTimingWarning(visible) {
   setGlobalStatus.hidden = !visible;
 }
 showScaledTimingWarning(scaledTimingWarning);
+window.addEventListener('mrtof-control-update', ({detail:{key,value}}) => {
+  if (!key.startsWith('acquisition:')) return;
+  const name = key.slice('acquisition:'.length);
+  if (name === 'run' && value.folder !== serverFolder) return;
+  const field = name === 'tag0Role' ? tag0Role : fields[name];
+  if (!field || !savedValues.has(field)) return;
+  const edited = field.classList.contains('pending-write');
+  savedValues.set(field, value.value);
+  if (!edited) {
+    field.value = name === 'binWidth' ? value.value.toFixed(1) : String(value.value);
+    field.setCustomValidity('');
+  }
+  if (name === 'tag0Role') tag1Role.value = tagIonRoles(tag0Role.value)[1];
+  if (name === 'referenceTime') showScaledTimingWarning(value.scaledTimingWarning);
+  if (field.form === timingReferenceForm) fields.noLapTime.dispatchEvent(new Event('input', {bubbles:true}));
+  if (name === 'sweeps') updateSweepHint();
+  update();
+});
 setGlobalFromReference.addEventListener('click', async () => {
   setGlobalError.hidden = true;
   const ion = fields.referenceNuclide.value.trim();
@@ -684,7 +714,6 @@ updateSweepHint();
 panels.addEventListener('input', event => {
   if (fields[event.target.name] === event.target || event.target.form === timingReferenceForm) update();
 });
-fields.noLapTime.addEventListener('blur', update);
 diagnosticsReadouts.addEventListener('input', update);
 fields.nickname.addEventListener('blur', () => {
   if (fields.nickname.value !== '') return;

@@ -421,16 +421,19 @@ export function initializeVoltagePresets(panel, {
   loadDialog.addEventListener('cancel', event => {
     if (committing) event.preventDefault();
   });
-  $('LoadPreset').addEventListener('click', async () => {
+  async function refreshPresets(open = false) {
+    if (!open && (!loadDialog.open || committing)) return;
+    const selectedId = list.value;
     const requestGeneration = ++generation;
     loadingList = true;
-    renderList([]);
+    if (open) renderList([]);
+    else updateSelection();
     loadStatus.textContent = 'Loading saved presets…';
-    loadDialog.showModal();
+    if (open) loadDialog.showModal();
     try {
       const result = await presetRequest('');
       if (!loadDialog.open || requestGeneration !== generation) return;
-      renderList(result.presets);
+      renderList(result.presets, selectedId);
       loadStatus.textContent = entries.length ? '' : 'No presets have been saved yet.';
     } catch (error) {
       if (loadDialog.open && requestGeneration === generation) {
@@ -442,6 +445,10 @@ export function initializeVoltagePresets(panel, {
         updateSelection();
       }
     }
+  }
+  $('LoadPreset').addEventListener('click', () => void refreshPresets(true));
+  panel.ownerDocument?.defaultView?.addEventListener('mrtof-control-update', ({detail:{key}}) => {
+    if (key === '/api/' + route) void refreshPresets();
   });
 
   loadConfirm.addEventListener('click', async () => {
@@ -616,6 +623,22 @@ function initializeTrapDacConnections(panel) {
         [phase, select.value === '' ? null : Number(select.value)])),
     }]));
   }
+  panel.ownerDocument?.defaultView?.addEventListener('mrtof-control-update', ({detail:{key,value}}) => {
+    if (key !== 'trap-connections') return;
+    panel.dispatchEvent(new Event('trap-dac-connections-changed'));
+    if (!dialog.open || !loaded || loading || saving) return;
+    const draft = readDraft();
+    const next = structuredClone(value);
+    for (const id of controls.keys()) {
+      if (draft[id].dac !== savedConnections[id].dac) next[id].dac = draft[id].dac;
+      for (const phase of Object.keys(draft[id].channels)) {
+        if (draft[id].channels[phase] !== savedConnections[id].channels[phase]) next[id].channels[phase] = draft[id].channels[phase];
+      }
+    }
+    savedConnections = value;
+    display(next);
+    updateDirty();
+  });
 
   function updateDirty() {
     const draft = readDraft();
@@ -730,6 +753,15 @@ export function initializeTrapDacReadback(panel) {
   function updateAllDirty() {
     for (const input of inputs.values()) updateDirty(input);
   }
+  panel.ownerDocument?.defaultView?.addEventListener('mrtof-control-update', ({detail:{key,value}}) => {
+    if (!key.startsWith('trap:') || reading || writing) return;
+    const input = inputs.get(key.slice('trap:'.length));
+    if (!input) return;
+    if (!input.classList.contains('trap-voltage-dirty') && document.activeElement !== input) input.value = value.toFixed(2);
+    baseline.set(input.id, value);
+    revision++;
+    updateDirty(input);
+  });
 
   panel.addEventListener('input', event => {
     if (inputs.get(event.target.id) === event.target) {

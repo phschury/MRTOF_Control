@@ -240,6 +240,7 @@ test('detached spectrum fits and zooms locally while following the cached spectr
  const main=spectrumElements(),popup=spectrumElements(),detachButton={events:{},focus(){},
   addEventListener(name,fn){this.events[name]=fn;}};
  const opened=[],posts=[];
+ const scaleButton={...detachButton,events:{}};
  main.plot.ownerDocument.defaultView={open(...args){opened.push(args);return {focus(){}};}};
  let cached={...state(),version:1,roi:[100,101],range:[100,104]};
  const fetcher=async(url,options)=>{
@@ -251,7 +252,8 @@ test('detached spectrum fits and zooms locally while following the cached spectr
  const config={fetcher,schedule(){},plotly:{async react(plot,data,layout){Object.assign(plot,{data,layout});}}};
  const mainView=initializeMcsPlot({...config,plot:main.plot,status:{},selector:{addEventListener(){}},
   fitControls:{...main,detachButton}});
- const popupView=initializeMcsPlot({...config,plot:popup.plot,status:{},detachedSpectrum:true,fitControls:popup});
+ const popupView=initializeMcsPlot({...config,plot:popup.plot,status:{},detachedSpectrum:true,
+  fitControls:{...popup,scaleButton}});
  await ready();
  main.plot.events.contextmenu(event(120,false));
  assert.equal(main.menu.hidden,false);
@@ -260,6 +262,13 @@ test('detached spectrum fits and zooms locally while following the cached spectr
  assert.deepEqual(opened,[['/spectrum.html','mrtof-spectrum','popup,width=900,height=540']]);
  assert.equal(popup.plot.layout.shapes.length,0);
  assert.equal(popup.plot.layout.xaxis.autorange,true);
+ popup.plot.events.contextmenu(event(120,false));
+ assert.equal(scaleButton.textContent,'Log scale');
+ scaleButton.events.click();
+ await ready();
+ assert.equal(popup.menu.hidden,true);
+ assert.equal(popup.plot.layout.yaxis.type,'log');
+ assert.equal(main.plot.layout.yaxis.type,'linear');
  popup.plot.events.pointerdown(event(120));popup.plot.events.pointerup(event(320));
  await ready();
  assert.deepEqual(popup.plot.layout.shapes.map(({x0,x1})=>[x0,x1]),[[101,103]]);
@@ -273,6 +282,13 @@ test('detached spectrum fits and zooms locally while following the cached spectr
 
  cached={...cached,version:2,roi:[102,104],range:[100,105]};
  await Promise.all([mainView.refresh(),popupView.refresh()]);
+ assert.deepEqual(popup.plot.layout.xaxis.range,[101,104]);
+ assert.equal(popup.plot.layout.yaxis.type,'log');
+ popup.plot.events.contextmenu(event(120,false));
+ assert.equal(scaleButton.textContent,'Linear scale');
+ scaleButton.events.click();
+ await ready();
+ assert.equal(popup.plot.layout.yaxis.type,'linear');
  assert.deepEqual(popup.plot.layout.xaxis.range,[101,104]);
  assert.deepEqual(popup.plot.layout.shapes.map(({x0,x1})=>[x0,x1]),[[101,103]]);
  assert.equal(popup.plot.data.length,2);

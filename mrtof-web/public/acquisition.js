@@ -46,6 +46,15 @@ export function mcsHeaderCommands(path, header, memo) {
 const kevPerU = 931494.10372;
 const electronMassU = 510.99895069 / kevPerU;
 
+export const defaultTofOffsetUs = 0.62;
+export const defaultAnalyteLaps = 100;
+export const defaultAcquisitionNuclide = 'Rb85';
+export const defaultRelativePosition = 0.5;
+
+export function tagIonRoles(tag0Role) {
+  return tag0Role === 'reference' ? ['reference', 'analyte'] : ['analyte', 'reference'];
+}
+
 export function parseNubase(text) {
   const entries = new Map();
   for (const line of text.split(/\r?\n/)) {
@@ -88,6 +97,44 @@ export function lookupIon(entries, formula, charge) {
   return { neutral, ion, massToCharge: ion / charge, estimated };
 }
 
+export function calibratedNoLapTime({referenceTime, referenceLaps, bValue, noLapTime}) {
+  if (Number.isFinite(referenceTime) && Number.isSafeInteger(referenceLaps) && referenceLaps >= 0 &&
+      Number.isFinite(bValue) && bValue > 0) {
+    return referenceTime - referenceLaps * bValue;
+  }
+  return noLapTime;
+}
+
+// Use the ion assigned to the plotted TAG as Analyzer calcme2's reference.
+// Times are in µs.
+export function predictIonTof({massToCharge, tagMassToCharge, globalMassToCharge,
+  noLapTime, setupLaps, tagPosition, bValue, t0}) {
+  if (!Number.isSafeInteger(setupLaps) || setupLaps < 0) {
+    throw new Error('Enter a nonnegative whole number of Analyte laps.');
+  }
+  if (![massToCharge, tagMassToCharge, globalMassToCharge, noLapTime, bValue, t0].every(Number.isFinite) ||
+      Math.min(massToCharge, tagMassToCharge, globalMassToCharge, bValue) <= 0) {
+    throw new Error('Complete Global Reference Timings before predicting ToF.');
+  }
+  if (!Number.isFinite(tagPosition) ||
+      tagPosition < relativePositionLimits.min || tagPosition > relativePositionLimits.max) {
+    throw new Error('Enter a valid Relative Position for the plotted TAG’s ion before predicting ToF.');
+  }
+  const tagScale = Math.sqrt(tagMassToCharge / globalMassToCharge);
+  const tagB = bValue * tagScale;
+  const tagTof = noLapTime * tagScale + setupLaps * tagB;
+  const ejectionTime = tagTof - tagPosition * tagB;
+  const scale = Math.sqrt(massToCharge / tagMassToCharge);
+  const lapTime = tagB * scale;
+  const zeroLapAtEjection = (tagTof - setupLaps * tagB) * scale - t0;
+  const laps = Math.max(0, Math.ceil((ejectionTime - zeroLapAtEjection) / lapTime));
+  const tof = (tagTof - t0) * scale + t0 + (laps - setupLaps) * lapTime;
+  if (!Number.isSafeInteger(laps) || !Number.isFinite(tof) || tof <= 0) {
+    throw new Error('The calibration did not yield a valid predicted ToF.');
+  }
+  return {laps, tof};
+}
+
 // Timing Controls express pulse starts relative to flat-trap ejection.
 export function acquisitionTimingOverrides(input, settings, tags) {
   const [tag0,tag1]=tags;
@@ -112,10 +159,11 @@ export function acquisitionTimingOverrides(input, settings, tags) {
 
 // Times are in µs.
 export function calculateAcquisition({
-  laps, noLapTime, unknownPosition, referencePosition, bValue, t0, blind,
+  laps, noLapTime, referenceTime, referenceLaps, unknownPosition, referencePosition, bValue, t0, blind,
   globalIon, unknownIon, referenceIon, unknownCharge, referenceCharge, binWidth, histogramWidth,
 }) {
-  if (![laps, noLapTime, bValue, t0, blind, binWidth, histogramWidth].every(Number.isFinite)) {
+  const zeroLapTime = calibratedNoLapTime({referenceTime, referenceLaps, bValue, noLapTime});
+  if (![laps, zeroLapTime, bValue, t0, blind, binWidth, histogramWidth].every(Number.isFinite)) {
     throw new Error('Complete all numeric setup fields.');
   }
   const { min, max } = relativePositionLimits;
@@ -133,8 +181,9 @@ export function calculateAcquisition({
   const unknownScale = Math.sqrt(unknownIon.massToCharge / globalIon.massToCharge);
   const referenceB = bValue * referenceScale;
   const unknownB = bValue * unknownScale;
-  const referenceFlightTime = noLapTime * referenceScale + laps * referenceB;
-  const unknownTime = noLapTime * unknownScale + laps * unknownB;
+  const globalFlightTime = zeroLapTime + laps * bValue;
+  const referenceFlightTime = globalFlightTime * referenceScale;
+  const unknownTime = globalFlightTime * unknownScale;
   const referenceAtLaps = referenceFlightTime - t0;
   const factor = referenceAtLaps / Math.sqrt(referenceIon.massToCharge);
   if (factor <= 0) {

@@ -1,3 +1,10 @@
+// Timing inputs use microseconds. One FPGA clock tick is 0.005 µs.
+export function roundTimingInput(name,value){
+ if(name==='FTrfclk'||!Number.isFinite(value)||Math.abs(value)>=Number.MAX_SAFE_INTEGER/200)return value;
+ const ticks=Math.round(Math.abs(value)*200);
+ return ticks===0 ? 0 : Math.sign(value)*ticks/200;
+}
+
 // Inverse of identifiable relationships in the basic Python register profile.
 // These are quantized effective durations, not a recovery of original input precision.
 export function durationsFromTicks(ticks){

@@ -488,7 +488,12 @@ body {
 .mcs-detached-rate .mcs-rate-heading { padding: 8px 8px 8px 66px; }
 .mcs-detached-rate .mcs-latest-rate-read { margin-left: 0; text-align: left; }
 .mcs-detached-rate #mcsRatePlot { height: 100%; }
-.mcs-detached-spectrum #mcsSpectrumPlot { height: 100dvh; }
+.mcs-detached-spectrum main { height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.mcs-detached-spectrum #mcsSpectrumPlot { height: 100%; }
+.mcs-detached-spectrum #mcsSpectrumPlot .annotation { cursor: ns-resize; touch-action: none; }
+.mcs-spectrum-ion-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; }
+.mcs-spectrum-ion-form input { width: 12ch; }
+.mcs-spectrum-ion-form button { width: auto; }
 /* The 36px Plotly top margin is reserved for these toolbars.
    Override the application's global 160px button width only here. */
 :is(#mcsSpectrumPlot, #mcsRatePlot) .modebar {
@@ -1196,7 +1201,6 @@ body {
   width: 0;
   min-width: 100%;
 }
-.timing-reference-fields input[data-outside-margin] { background-color: #ffd6d6; }
 
 .daq-mode, .daq-hint { color: #43566b; }
 #daqStatus { color: #15546a; }
@@ -1287,7 +1291,6 @@ body {
   padding-inline-end: calc(7px + 1em);
 }
 :is(input, select)[data-acquisition-saved-input].pending-write { background-color: #fff19a; }
-input[data-acquisition-number].pending-write[data-outside-margin] { border-color: #a53333; }
 .daq-global-reference,
 .daq-memo,
 .daq-fields textarea,

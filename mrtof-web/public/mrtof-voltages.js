@@ -25,6 +25,7 @@ function field(label) {
 }
 
 const readbackFields = new Map();
+const editedVoltages = new WeakSet();
 
 function attachReadback(name, input, container) {
   const temperatureCell = document.createElement('span');
@@ -38,6 +39,7 @@ function attachReadback(name, input, container) {
   input.type = 'text';
   input.inputMode = 'decimal';
   input.title = 'Use Up and Down to step the digit at the caret. Press Enter to set the voltage.';
+  input.addEventListener('input', () => editedVoltages.add(input));
   input.addEventListener('keydown', event => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
     if (event.key === 'Enter') {
@@ -47,6 +49,7 @@ function attachReadback(name, input, container) {
       event.preventDefault();
       const next = stepTrapVoltageText(input.value, input.selectionStart ?? 0, event.key === 'ArrowUp' ? 1 : -1);
       if (next.value !== input.value) {
+        editedVoltages.add(input);
         input.value = next.value;
         input.setSelectionRange(next.caret, next.caret);
       }
@@ -214,7 +217,10 @@ initializeVoltagePresets(document.querySelector('[data-page="mrtof-voltages"]'),
   prefix: 'hv',
   route: 'mrtof-presets',
   fields: new Map([...readbackFields].map(([name, {input}]) => [name, input])),
-  onLoad: () => { presetRevision++; },
+  onLoad: () => {
+    presetRevision++;
+    for (const {input} of readbackFields.values()) editedVoltages.add(input);
+  },
 });
 
 const hvStatus = document.querySelector('#hvReadStatus');
@@ -263,7 +269,10 @@ async function setKekVoltage(channel, input) {
     if (result.mode !== 'live' || result.channel !== channel || !Number.isFinite(result.voltageV)) {
       throw new Error('Unexpected voltage readback response.');
     }
-    if (presetRevision === revision && input.value === submitted) showVoltage(input, result.voltageV);
+    if (presetRevision === revision && input.value === submitted) {
+      showVoltage(input, result.voltageV);
+      editedVoltages.delete(input);
+    }
     hvStatus.textContent = channel + ' readback: ' + result.voltageV.toFixed(4) + ' V.';
   } catch (error) {
     hvStatus.textContent = error.message;
@@ -273,6 +282,19 @@ async function setKekVoltage(channel, input) {
 }
 
 let reading = false;
+
+window.addEventListener('mrtof-control-update', ({detail:{key,value}}) => {
+  if (!key.startsWith('hv:')) return;
+  const field = readbackFields.get(key.slice('hv:'.length));
+  const ip = document.querySelector('#mrtofHvIP').value.trim();
+  const port = Number(document.querySelector('#mrtofHvPort').value.trim()) || 5001;
+  if (!field || value.target.ip !== ip || value.target.port !== (port === 80 ? 5001 : port)) return;
+  const {input,temperature} = field;
+  if (!reading && writingVoltage !== input && !editedVoltages.has(input)) {
+    showVoltage(input,value.voltageV);
+  }
+  if (Number.isFinite(value.temperatureC)) temperature.textContent = value.temperatureC.toFixed(2) + ' °C';
+});
 
 async function loadKekReadback() {
   if (location.hash !== '#mrtof-voltages' || reading) return;
@@ -332,7 +354,7 @@ async function loadKekReadback() {
           }
 
           const {input, temperature} = readbackFields.get(update.name);
-          if (revision === 0 && presetRevision === revision && writingVoltage !== input && input.value === initial.get(input)) showVoltage(input, update.voltageV);
+          if (presetRevision === revision && !editedVoltages.has(input) && writingVoltage !== input && input.value === initial.get(input)) showVoltage(input, update.voltageV);
           temperature.textContent = update.temperatureC.toFixed(2) + ' °C';
           count++;
           if (!writingVoltage) hvStatus.textContent = 'Reading KEK crate channels (' + count + ' of ' + readbackFields.size + ')…';

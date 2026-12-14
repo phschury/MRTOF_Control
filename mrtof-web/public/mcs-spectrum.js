@@ -1,5 +1,49 @@
 import {createMcsFitUI,roiShape,fitTrace,formatMeasurement as rateHoverValue} from './mcs-fit-ui.js';
+import {calibratedNoLapTime,defaultAcquisitionNuclide,defaultAnalyteLaps,defaultRelativePosition,defaultTofOffsetUs,lookupIon,parseNubase,predictIonTof,tagIonRoles} from './acquisition.js';
 export {rateHoverValue};
+
+function ionMarkerLabel(formula, charge, laps) {
+ // Show the isotope and atom count for each term of the validated formula.
+ const composition=formula.split(/[:;]/).map(part=>{
+  const [,count,symbol,mass]=part.trim().match(/^(\d*)([A-Za-z]{1,3})(\d+[A-Za-z]?)$/);
+  const element=symbol[0].toUpperCase()+symbol.slice(1).toLowerCase();
+  const atoms=Number(count||1);
+  return '<sup>'+mass+'</sup>'+element+(atoms>1?'<sub>'+atoms+'</sub>':'');
+ }).join('');
+ const chargeLabel=charge===1?'+':charge+'+';
+ return composition+'<sup>'+chargeLabel+'</sup>@'+laps+(laps===1?' lap':' laps');
+}
+
+export function markerLabelOffsets(markers, range, width, height) {
+ const [low,high]=range;
+ const offsets=markers.map(()=>0);
+ if(markers.length<2||!(high>low)||!(width>0)||!(height>0))return offsets;
+ const intervals=markers.flatMap(({tof,label},index)=>{
+  if(tof<low||tof>high)return [];
+  const x=(tof-low)/(high-low)*width;
+  // Allow room for the 12 px text, white padding, and a gap between labels.
+  const halfWidth=(label.replace(/<[^>]+>/g,'').length*8+10)/2;
+  return [{index,left:x-halfWidth,right:x+halfWidth}];
+ }).sort((a,b)=>a.left-b.left);
+ let group=[],rowEnds=[],groupEnd=-Infinity;
+ const placeGroup=()=>{
+  const step=Math.min(24,(Math.max(0,height-28))/Math.max(1,rowEnds.length-1));
+  for(const {index,row} of group)offsets[index]=((rowEnds.length-1)/2-row)*step;
+ };
+ for(const interval of intervals){
+  if(interval.left>=groupEnd){
+   placeGroup();
+   group=[];rowEnds=[];groupEnd=-Infinity;
+  }
+  const available=rowEnds.findIndex(end=>end<=interval.left);
+  const row=available<0?rowEnds.length:available;
+  rowEnds[row]=interval.right;
+  groupEnd=Math.max(groupEnd,interval.right);
+  group.push({index:interval.index,row});
+ }
+ placeGroup();
+ return offsets;
+}
 
 // This module remains independent of the selected control tab.
 
@@ -131,7 +175,7 @@ function detachPlot(plot,path,name,title) {
  };
 }
 
-export function initializeMcsPlot({plot, status, selector, readButton, acquisitionStatus, acquisitionTime, ratePlot, rateStatus, latestRateRead, rateMenu, clearHistoryButton, fitControls, detachedSpectrum=false, plotly, fetcher = fetch, schedule = setInterval}) {
+export function initializeMcsPlot({plot, status, selector, readButton, acquisitionStatus, acquisitionTime, ratePlot, rateStatus, latestRateRead, rateMenu, clearHistoryButton, fitControls, ionForm, ionMarkerMenu, detachedSpectrum=false, detachedRate=false, plotly, fetcher = fetch, schedule = setInterval}) {
  let reading = false, pending = false, controlsPending = 0, controlQueue = Promise.resolve();
  let token, appliedVersion, plottedKey, rateKey, drawingSpectrum = false, relayoutBound = false;
  let visibleRange = null, currentState, spectrumQueue=Promise.resolve();
@@ -139,9 +183,17 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
  const sameRange=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
  const spectrumSource=state=>JSON.stringify([state.target,state.channel,state.spectrum?.firstBinTimeNs,
   state.spectrum?.binWidthNs,state.spectrum?.numberOfBins]);
+ const predictions=new Map();
+ const markerSource=state=>JSON.stringify([state.target,state.channel]);
+ let selectedMarker,markerDrag;
  let fitUI;
+ let spectrumScale='linear';
  let leftMetric='rate',rightMetric='centroid',manualRightRange=null,rateAxisRevision,drawingRate=false,rateRelayoutBound=false;
  let rateQueue=Promise.resolve();
+ let localRateCutoff='';
+ const visibleRatePoints=rate=>detachedRate
+  ? rate.points.filter(point=>point.sampleTimeUtc>localRateCutoff)
+  : rate.points;
  const timestamp = value => new Date(value).toLocaleTimeString();
  let printing = false;
  function printButton(title) {
@@ -238,10 +290,14 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   // happens to arrive while Plotly.react is still resolving.
   if(drawingSpectrum&&sameRange(next,renderingRange))return;
   rememberRange(next);
-  if(deferredSpectrum&&currentState)void drawSpectrum(currentState).catch(reportError);
+  if(currentState&&(deferredSpectrum||predictions.size))void drawSpectrum(currentState).catch(reportError);
  };
  function syncViewport(state) {
   const source=spectrumSource(state),range=detachedSpectrum?null:state.range??null;
+  if(ionForm&&source!==viewportSource){
+   ionForm.querySelector('output').textContent='';
+   if(ionMarkerMenu)ionMarkerMenu.hidden=true;
+  }
   if(source!==viewportSource||!sameRange(range,lastServerRange)){
    serverViewportPending=source!==viewportSource||!sameRange(range,visibleRange);
    viewportSource=source;visibleRange=range;
@@ -267,6 +323,7 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   return spectrumQueue;
  }
  async function renderSpectrum(state) {
+  if(markerDrag)return;
   const {spectrum} = state;
   const source=spectrumSource(state);
   // Plotly marks a native wheel/pan gesture as replotting until its final
@@ -277,7 +334,20 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   deferredSpectrum=false;
   capturePlotRange(source);
   const range=visibleRange;
-  const key = JSON.stringify([source,range,spectrum?.readAt,fitUI?.revision]);
+  const markers=spectrum?[...predictions.values()].filter(marker=>marker.source===markerSource(state)):[];
+  const margin={l:66,r:15,t:36,b:45};
+  const automaticMarkers=markers.filter(marker=>marker.labelY===undefined);
+  const offsets=new Map();
+  if(automaticMarkers.length){
+   const first=spectrum.firstBinTimeNs/1000;
+   const last=first+(spectrum.counts.length-1)*spectrum.binWidthNs/1000;
+   const extent=markers.reduce(([low,high],{tof})=>[Math.min(low,tof),Math.max(high,tof)],[first,last]);
+   const shifts=markerLabelOffsets(automaticMarkers,range??extent,(plot.clientWidth-margin.l-margin.r)*(range?1:0.9),
+    plot.clientHeight-margin.t-margin.b);
+   automaticMarkers.forEach((marker,index)=>offsets.set(marker.id,shifts[index]));
+  }
+  const scale=spectrumScale;
+  const key = JSON.stringify([source,range,scale,spectrum?.readAt,fitUI?.revision,markers,[...offsets.values()]]);
   if (key === plottedKey&&!serverViewportPending) return;
   // Keep the vertical-axis UI state across data reads and horizontal zooms.
   // Only a different source/geometry invalidates the entire plot revision.
@@ -286,10 +356,18 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   try {
    await plotly.react(plot,spectrum?[spectrumTrace(spectrum),...(fitUI?.result?[fitTrace(fitUI.result)]:[])]:[],{
     autosize:true,uirevision:revision,dragmode:'zoom',showlegend:false,
-    margin:{l:66,r:15,t:36,b:45},plot_bgcolor:'#fff',paper_bgcolor:'#fff',
+    margin,plot_bgcolor:'#fff',paper_bgcolor:'#fff',
     xaxis:{title:{text:'Time of flight (µs)'},exponentformat:'none',uirevision:JSON.stringify([source,range]),...(range?{range,autorange:false}:{autorange:true})},
-    yaxis:{title:{text:Number.isFinite(spectrum?.binWidthNs)?'Counts / '+spectrum.binWidthNs+' ns':'Counts'},rangemode:'tozero'},
-    shapes:fitUI?.roi?[roiShape(fitUI.roi)]:[],
+    yaxis:{title:{text:Number.isFinite(spectrum?.binWidthNs)?'Counts / '+spectrum.binWidthNs+' ns':'Counts'},
+     type:scale,uirevision:JSON.stringify([source,scale]),rangemode:scale==='linear'?'tozero':'normal',autorange:true},
+    shapes:[
+     ...(fitUI?.roi?[roiShape(fitUI.roi)]:[]),
+     ...markers.map(marker=>({type:'line',xref:'x',yref:'paper',x0:marker.tof,x1:marker.tof,y0:0,y1:1,
+      line:{color:'#a63328',width:2,dash:'dash'}})),
+    ],
+    annotations:markers.map(marker=>({name:marker.id,xref:'x',yref:'paper',x:marker.tof,y:marker.labelY??0.5,text:marker.label,
+     yshift:offsets.get(marker.id)??0,xanchor:'center',yanchor:'middle',showarrow:false,captureevents:true,
+     font:{size:12},bgcolor:'#fff',borderpad:2})),
    },{responsive:true,displaylogo:false,displayModeBar:true,scrollZoom:true,modeBarButtonsToAdd:spectrumControls});
    plottedKey = key;renderedSource=source;lastRenderedRange=range;
    if(source===viewportSource&&sameRange(range,visibleRange))serverViewportPending=false;
@@ -323,28 +401,29 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
  async function renderRate(rate) {
   if (!rate) return;
   if (rateStatus) {
-   const latest=rate.points.at(-1);
+   const latest=visibleRatePoints(rate).at(-1);
    const temperature=Number.isFinite(latest?.temperatureC)
     ? latest.temperatureC.toFixed(2)+' °C' : 'temperature unavailable';
    rateStatus.textContent=rate.message+(leftMetric==='temperature'&&latest?' · '+temperature:'');
    rateStatus.title=[latest?.fitError,latest?.fit?.warning,latest?.fit?.driftUncertaintyReason].filter(Boolean).join(' · ');
   }
   if (!ratePlot) return;
-  const axisRevision=JSON.stringify([rate.revision,rate.driftRevision,rightMetric]);
+  const viewRevision=detachedRate?'detached':rate.revision;
+  const axisRevision=JSON.stringify([viewRevision,detachedRate?null:rate.driftRevision,rightMetric]);
   if(axisRevision!==rateAxisRevision){manualRightRange=null;rateAxisRevision=axisRevision;}
-  const points=rate.points;
+  const points=visibleRatePoints(rate);
   const key=JSON.stringify([rate.revision,rate.driftRevision,leftMetric,rightMetric,manualRightRange,points]);
   if (key===rateKey) return;
   const {traces,range,leftTitle,rightTitle}=rateTraces(points,leftMetric,rightMetric,manualRightRange);
   drawingRate=true;
   try {
    await plotly.react(ratePlot,traces,{
-    autosize:true,uirevision:'rate-'+rate.revision,showlegend:false,
+    autosize:true,uirevision:'rate-'+viewRevision,showlegend:false,
     margin:{l:66,r:66,t:36,b:45},
     plot_bgcolor:'#fff',paper_bgcolor:'#fff',
     xaxis:{title:{text:'Elapsed time (min)'},rangemode:'tozero'},
     yaxis:{title:{text:leftTitle,font:{color:'#18856c'}},tickfont:{color:'#18856c'},rangemode:leftMetric==='rate'?'tozero':'normal',visible:true,
-     uirevision:'left-'+rate.revision+'-'+leftMetric},
+     uirevision:'left-'+viewRevision+'-'+leftMetric},
     yaxis2:{title:{text:rightTitle,font:{color:'#c36a22'}},tickfont:{color:'#c36a22'},visible:true,
      overlaying:'y',side:'right',showgrid:false,zeroline:false,autorange:false,range,
      uirevision:'right-'+axisRevision},
@@ -376,7 +455,7 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   }
   currentState=state;
   if(latestRateRead){
-   const latest=state.rate?.points.at(-1);
+   const latest=state.rate&&visibleRatePoints(state.rate).at(-1);
    const rate=Number.isFinite(latest?.rate)?latest.rate.toFixed(2)+' events/s':'—';
    const fit=latest?.fit;
    const sigmaUs=Number.isFinite(fit?.centerSigmaNs)?fit.centerSigmaNs/1000:null;
@@ -462,6 +541,11 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   return controlQueue;
  }
  if(fitControls)fitUI=createMcsFitUI({plot,...fitControls,
+  getScale:()=>spectrumScale,
+  onToggleScale:()=>{
+   spectrumScale=spectrumScale==='linear'?'log':'linear';
+   if(currentState)void drawSpectrum(currentState).catch(reportError);
+  },
   localRoi:detachedSpectrum,
   onRoiChange:detachedSpectrum?undefined:roi=>void control({channel:Number(selector.value),roi}),
   onDetach:detachPlot(plot,'/spectrum.html','mrtof-spectrum','Time-of-flight spectrum'),
@@ -523,7 +607,11 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   });
   clearHistoryButton.addEventListener('click',()=>{
    closeMenu();
-   void control({clearHistory:true});
+   if(!detachedRate)void control({clearHistory:true});
+   else if(currentState?.rate){
+    localRateCutoff=visibleRatePoints(currentState.rate).at(-1)?.sampleTimeUtc??localRateCutoff;
+    void drawRate(currentState.rate).catch(reportError);
+   }
   });
   const detachRate=detachPlot(ratePlot,'/rate-meter.html','mrtof-rate-meter','Rate meter');
   detachButton?.addEventListener('click',()=>{
@@ -535,7 +623,7 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
    downloadButton.disabled=true;
    try {
     const state=await getState();
-    const csv=rateHistoryCsv(state.rate.points);
+    const csv=rateHistoryCsv(visibleRatePoints(state.rate));
     const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
     const link=ratePlot.ownerDocument.createElement('a');
     link.href=url;
@@ -559,6 +647,128 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   doc?.addEventListener('pointerdown',event=>{if(!rateMenu.contains(event.target))closeMenu();});
   doc?.addEventListener('keydown',event=>{if(!rateMenu.hidden&&event.key==='Escape'){closeMenu();ratePlot.focus();}});
  }
+ if(detachedSpectrum&&ionForm&&typeof ResizeObserver!=='undefined'){
+  const observer=new ResizeObserver(()=>{
+   if(currentState&&predictions.size)void drawSpectrum(currentState).catch(reportError);
+  });
+  observer.observe(plot);
+ }
+ if(detachedSpectrum&&ionMarkerMenu){
+  const button=ionMarkerMenu.querySelector('button');
+  const closeMenu=()=>{ionMarkerMenu.hidden=true;selectedMarker=undefined;};
+  const getAnnotation=element=>plot.layout?.annotations?.[Number(element.dataset.index)];
+  const stopMarkerEvent=event=>{event.preventDefault();event.stopImmediatePropagation();};
+  const moveMarker=event=>{
+   const drag=markerDrag;
+   const y=drag.startY-(event.clientY-drag.clientY)/drag.height;
+   drag.y=Math.max(drag.inset,Math.min(1-drag.inset,y));
+   const dy=(drag.startY-drag.y)*drag.height;
+   drag.element.setAttribute('transform',`translate(0,${dy}) ${drag.transform??''}`);
+  };
+  const endMarkerDrag=(event,commit)=>{
+   if(markerDrag?.pointerId!==event.pointerId)return;
+   stopMarkerEvent(event);
+   const drag=markerDrag;
+   if(commit&&event.clientY!==drag.clientY){
+    moveMarker(event);
+    const marker=predictions.get(drag.id);
+    if(marker)marker.labelY=drag.y;
+   }
+   markerDrag=undefined;
+   if(drag.transform===null)drag.element.removeAttribute('transform');
+   else drag.element.setAttribute('transform',drag.transform);
+   if(plot.hasPointerCapture(event.pointerId))plot.releasePointerCapture(event.pointerId);
+   if(currentState)return drawSpectrum(currentState).catch(reportError);
+  };
+  plot.addEventListener('pointerdown',event=>{
+   if(event.button!==0||event.ctrlKey||markerDrag||drawingSpectrum)return;
+   const element=event.target.closest?.('.annotation[data-index]');
+   if(!element)return;
+   const annotation=getAnnotation(element);
+   const height=plot._fullLayout?.yaxis?._length;
+   if(!predictions.has(annotation?.name)||!(height>0))return;
+   stopMarkerEvent(event);
+   closeMenu();
+   const startY=annotation.y+annotation.yshift/height;
+   markerDrag={id:annotation.name,element,pointerId:event.pointerId,clientY:event.clientY,startY,height,
+    inset:Math.min(0.5,(element.getBoundingClientRect().height/2+2)/height),
+    transform:element.getAttribute('transform')};
+   plot.setPointerCapture(event.pointerId);
+  },true);
+  plot.addEventListener('pointermove',event=>{
+   if(markerDrag?.pointerId!==event.pointerId)return;
+   stopMarkerEvent(event);
+   moveMarker(event);
+  },true);
+  plot.addEventListener('pointerup',event=>endMarkerDrag(event,true),true);
+  plot.addEventListener('pointercancel',event=>endMarkerDrag(event,false),true);
+  plot.addEventListener('lostpointercapture',event=>endMarkerDrag(event,false),true);
+  plot.addEventListener('contextmenu',event=>{
+   const annotation=event.target.closest?.('.annotation[data-index]');
+   if(!annotation){closeMenu();return;}
+   const id=getAnnotation(annotation)?.name;
+   if(!predictions.has(id))return;
+   stopMarkerEvent(event);
+   selectedMarker=id;
+   const bounds=ionMarkerMenu.parentElement.getBoundingClientRect();
+   ionMarkerMenu.hidden=false;
+   ionMarkerMenu.style.left=Math.max(0,Math.min(event.clientX-bounds.left,bounds.width-ionMarkerMenu.offsetWidth))+'px';
+   ionMarkerMenu.style.top=Math.max(0,Math.min(event.clientY-bounds.top,bounds.height-ionMarkerMenu.offsetHeight))+'px';
+   button.focus();
+  },true);
+  button.addEventListener('click',()=>{
+   const deleted=predictions.delete(selectedMarker);
+   closeMenu();
+   plot.focus();
+   if(deleted&&currentState){
+    ionForm.querySelector('output').textContent='';
+    return drawSpectrum(currentState).catch(reportError);
+   }
+  });
+  plot.ownerDocument.addEventListener('pointerdown',event=>{
+   if(!ionMarkerMenu.contains(event.target))closeMenu();
+  });
+  plot.ownerDocument.addEventListener('keydown',event=>{
+   if(event.key==='Escape'&&!ionMarkerMenu.hidden){closeMenu();plot.focus();}
+  });
+ }
+ if(detachedSpectrum&&ionForm)initializeSpectrumIonForm(ionForm,fetcher,async (masses,formula,charge)=>{
+  const state=currentState;
+  if(!state?.spectrum)throw new Error('Read a spectrum before predicting ToF.');
+  const source=markerSource(state);
+  const composition=formula.toLowerCase().split(/[:;]/).map(term=>term.trim().replace(/^0*(\d+)/,(_,count)=>
+   Number(count)===1?'':String(Number(count)))).sort();
+  const id=JSON.stringify([source,composition,charge]);
+  const response=await fetcher('/api/session',{cache:'no-store'});
+  if(!response.ok)throw new Error('Could not load the ToF calibration.');
+  const {timingReference,acquisitionDefaults={}}=await response.json();
+  if(!currentState?.spectrum||markerSource(currentState)!==source)return '';
+  if(!timingReference)throw new Error('Set Global Reference Timings before predicting ToF.');
+  const ion=lookupIon(masses,formula,charge);
+  const globalIon=lookupIon(masses,timingReference.ion,timingReference.charge);
+  const role=tagIonRoles(acquisitionDefaults.tag0Role)[state.channel];
+  const tagFields=role==='reference'?'reference':'unknown';
+  const tagIon=lookupIon(masses,acquisitionDefaults[tagFields+'Nuclide']??defaultAcquisitionNuclide,
+   acquisitionDefaults[tagFields+'Charge']??1);
+  const {laps,tof}=predictIonTof({
+   setupLaps:acquisitionDefaults.laps??defaultAnalyteLaps,
+   bValue:timingReference.bValue,noLapTime:calibratedNoLapTime(timingReference),
+   massToCharge:ion.massToCharge,globalMassToCharge:globalIon.massToCharge,
+   tagMassToCharge:tagIon.massToCharge,t0:acquisitionDefaults.t0??defaultTofOffsetUs,
+   tagPosition:acquisitionDefaults[tagFields+'Position']??defaultRelativePosition,
+  });
+  const label=formula+' ('+charge+'+)';
+  const summary=label+' · '+tof.toFixed(6)+' µs · '+laps+(laps===1?' lap':' laps')+
+   (ion.estimated?' · estimated mass':'');
+  predictions.set(id,{id,source,tof,label:ionMarkerLabel(formula,charge,laps),labelY:predictions.get(id)?.labelY});
+  capturePlotRange(spectrumSource(currentState));
+  if(visibleRange&&(tof<visibleRange[0]||tof>visibleRange[1])){
+   visibleRange=null;
+   serverViewportPending=true;
+  }
+  await drawSpectrum(state);
+  return markerSource(currentState)===source&&predictions.has(id)?summary:'';
+ });
  void refresh();
  const interval=schedule(refresh,MCS_VIEW_REFRESH_MS);
  selector?.addEventListener('change',()=>{status.textContent='Reading selected spectrum…';void control({channel:Number(selector.value)});});
@@ -566,8 +776,38 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
  return {refresh,interval};
 }
 
+function initializeSpectrumIonForm(form,fetcher,showPrediction) {
+ const button=form.querySelector('button');
+ const output=form.querySelector('output');
+ let masses;
+ form.addEventListener('submit',async event=>{
+  event.preventDefault();
+  const {ion,charge}=form.elements;
+  const formula=ion.value.trim();
+  const chargeState=Number(charge.value);
+  button.disabled=true;
+  try {
+   if(!masses){
+    output.textContent='Loading NUBASE2020…';
+    const response=await fetcher('/nubase_4.mas20.txt');
+    if(!response.ok)throw new Error('Could not load NUBASE2020.');
+    masses=parseNubase(await response.text());
+   }
+   output.textContent=await showPrediction(masses,formula,chargeState);
+  } catch(error) {
+   output.textContent=error.message;
+  } finally {
+   button.disabled=false;
+  }
+ });
+}
+
 if (typeof document !== 'undefined') {
- initializeMcsPlot({
+ const detachedSpectrum=document.body.classList.contains('mcs-detached-spectrum');
+ const detachedRate=document.body.classList.contains('mcs-detached-rate');
+ const {refresh}=initializeMcsPlot({
+  ionForm: document.getElementById('mcsSpectrumIonForm'),
+  ionMarkerMenu: document.getElementById('mcsIonMarkerMenu'),
   plot: document.getElementById('mcsSpectrumPlot'),
   status: document.getElementById('mcsSpectrumStatus'),
   selector: document.getElementById('mcsSpectrumChannel'),
@@ -579,9 +819,11 @@ if (typeof document !== 'undefined') {
   latestRateRead: document.getElementById('mcsLatestRateRead'),
   rateMenu: document.getElementById('mcsRateMenu'),
   clearHistoryButton: document.getElementById('mcsClearHistory'),
-  detachedSpectrum: document.body.classList.contains('mcs-detached-spectrum'),
+  detachedSpectrum,
+  detachedRate,
   fitControls:document.getElementById('mcsFitPanel')?{
    menu:document.getElementById('mcsFitMenu'),clearButton:document.getElementById('mcsClearRoi'),clearFitButton:document.getElementById('mcsClearFit'),
+   scaleButton:document.getElementById('mcsToggleSpectrumScale'),
    detachButton:document.getElementById('mcsDetachSpectrum'),
    fitButton:document.getElementById('mcsFitRoi'),panel:document.getElementById('mcsFitPanel'),
    closePanelButton:document.getElementById('mcsCloseFitPanel'),handle:document.getElementById('mcsFitHandle'),refitButton:document.getElementById('mcsRefit'),
@@ -590,5 +832,8 @@ if (typeof document !== 'undefined') {
     mrp:document.getElementById('mcsFitMrp'),skewness:document.getElementById('mcsFitSkewness')},
   }:null,
   plotly: window.Plotly,
+ });
+ if(!detachedSpectrum&&!detachedRate)window.addEventListener('mrtof-control-update',({detail:{key}})=>{
+  if(key==='mcs')void refresh();
  });
 }

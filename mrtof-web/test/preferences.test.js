@@ -156,6 +156,17 @@ test('Linux mount discovery finds the covering NAS and decodes escaped paths',()
  assert.equal(coveringMount(mounts,'/mnt/lab database').source,'/dev/root');
 });
 
+test('matching ions at the calibration lap count reproduce the measured TOF despite a stale zero-lap value',()=>{
+ const ion={massToCharge:84.911241156};
+ const result=calculateAcquisition({
+  globalIon:ion,unknownIon:ion,referenceIon:ion,unknownCharge:1,referenceCharge:1,
+  bValue:16.22235,laps:1035,referenceLaps:1035,referenceTime:16804.72798,noLapTime:15.1957,
+  unknownPosition:0.5,referencePosition:0.5,t0:0.62,blind:1,binWidth:6.4,histogramWidth:20000,
+ });
+ assert.equal(result.unknownTime,16804.72798);
+ assert.equal(result.referenceFlightTime,16804.72798);
+});
+
 test('acquisition scales both lap times and subtracts each relative TOF from its flight time',()=>{
  const setup={
   globalIon:{massToCharge:100},referenceIon:{massToCharge:25},unknownIon:{massToCharge:225},
@@ -212,7 +223,7 @@ test('arrow keys change the digit to the right of the caret, including signs and
  }
 });
 
-test('individual acquisition numeric defaults are validated and restored independently',async()=>{
+test('individual acquisition defaults and the TAG assignment are validated and restored',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'mrtof-acquisition-defaults-'));
  try{
   const settingsFile=join(dir,'settings.json');
@@ -224,14 +235,17 @@ test('individual acquisition numeric defaults are validated and restored indepen
   for(const [name,value] of [['referencePosition',0.81],['run',0],['laps',1.5],['bValue',null],['path',3],['binWidth',0.3],['unknownCharge',4],['referenceCharge',4],['charge',4]]){
    assert.equal((await request('/api/acquisition/default',{name,value})).status,400);
   }
+  assert.deepEqual((await request('/api/acquisition/default',{name:'tag0Role',value:'reference'})).body,
+   {name:'tag0Role',value:'reference'});
+  assert.equal((await request('/api/acquisition/default',{name:'tag0Role',value:'other'})).status,400);
   request=await client(settingsFile);
   const saved=(await request('/api/session')).body;
-  assert.deepEqual(saved.acquisitionDefaults,{laps:250,unknownPosition:0.7,run:4,t0:0.25,binWidth:3.2});
+  assert.deepEqual(saved.acquisitionDefaults,{laps:250,unknownPosition:0.7,run:4,t0:0.25,binWidth:3.2,tag0Role:'reference'});
   assert.deepEqual(saved.timingReference,{bValue:16.2,charge:3});
   const settings=JSON.parse(await readFile(settingsFile,'utf8'));
   await writeFile(settingsFile,JSON.stringify({...settings,acquisitionRunFolder:'expired'}));
   request=await client(settingsFile);
-  assert.deepEqual((await request('/api/session')).body.acquisitionDefaults,{laps:250,unknownPosition:0.7,t0:0.25,binWidth:3.2});
+  assert.deepEqual((await request('/api/session')).body.acquisitionDefaults,{laps:250,unknownPosition:0.7,t0:0.25,binWidth:3.2,tag0Role:'reference'});
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 
