@@ -744,12 +744,12 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   const {timingReference,acquisitionDefaults={}}=await response.json();
   if(!currentState?.spectrum||markerSource(currentState)!==source)return '';
   if(!timingReference)throw new Error('Set Global Reference Timings before predicting ToF.');
-  const ion=lookupIon(masses,formula,charge);
-  const globalIon=lookupIon(masses,timingReference.ion,timingReference.charge);
+  const ion=lookupIon(masses,formula,charge,'Spectrum molecule');
+  const globalIon=lookupIon(masses,timingReference.ion,timingReference.charge,'Global Reference Timings');
   const role=tagIonRoles(acquisitionDefaults.tag0Role)[state.channel];
   const tagFields=role==='reference'?'reference':'unknown';
   const tagIon=lookupIon(masses,acquisitionDefaults[tagFields+'Nuclide']??defaultAcquisitionNuclide,
-   acquisitionDefaults[tagFields+'Charge']??1);
+   acquisitionDefaults[tagFields+'Charge']??1,`Acquisition ${tagFields} ion for tag ${state.channel}`);
   const {laps,tof}=predictIonTof({
    setupLaps:acquisitionDefaults.laps??defaultAnalyteLaps,
    bValue:timingReference.bValue,noLapTime:calibratedNoLapTime(timingReference),

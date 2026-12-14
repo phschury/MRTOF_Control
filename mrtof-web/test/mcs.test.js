@@ -495,7 +495,7 @@ test('detached spectrum Show uses the plotted TAG role and keeps markers indepen
   parentElement:{getBoundingClientRect:()=>({left:0,top:0,width:600,height:400})},
   querySelector:()=>({focus(){},addEventListener:(_event,listener)=>{deleteMarker=listener;}}),
  };
- let submit,channel=1,version=0;
+ let submit,channel=1,version=0,globalCharge=1;
  let setup={tag0Role:'reference',laps:125,unknownNuclide:'Cs133',unknownCharge:1};
  const ionForm={
   elements:{ion:{value:'2C12:O16'},charge:{value:'2'}},
@@ -507,7 +507,7 @@ test('detached spectrum Show uses the plotted TAG role and keeps markers indepen
   const data=url==='/api/session'?{
    token:'test',acquisitionDefaults:setup,
    mcsEjectionTimes:[16223,16223],
-   timingReference:{ion:'Rb85',charge:1,referenceTime:16231.5156,referenceLaps:1000,bValue:16.216493,noLapTime:15.6226},
+   timingReference:{ion:'Rb85',charge:globalCharge,referenceTime:16231.5156,referenceLaps:1000,bValue:16.216493,noLapTime:15.6226},
   }:{
    version:++version,mode:'live',channel,
    spectrum:{channel,firstBinTimeNs:2548000,binWidthNs:2000,numberOfBins:2,counts:[1,2]},
@@ -517,6 +517,18 @@ test('detached spectrum Show uses the plotted TAG role and keeps markers indepen
  const {refresh}=initializeMcsPlot({plot,status:{},ionForm,ionMarkerMenu,detachedSpectrum:true,fetcher,schedule(){},
   plotly:{react:async(element,_traces,layout)=>{element.layout=layout;}}});
  await new Promise(resolve=>setImmediate(resolve));
+ ionForm.elements.charge.value='0';
+ await submit({preventDefault(){}});
+ assert.match(output.textContent,/Spectrum molecule .*Received 0/);
+ ionForm.elements.charge.value='2';
+ globalCharge=undefined;
+ await submit({preventDefault(){}});
+ assert.match(output.textContent,/Global Reference Timings .*Rb85.*Charge is missing/);
+ globalCharge=1;
+ setup.unknownCharge='1';
+ await submit({preventDefault(){}});
+ assert.match(output.textContent,/Acquisition unknown ion for tag 1 .*Cs133.*Received "1" as text/);
+ setup.unknownCharge=1;
  await submit({preventDefault(){}});
  const [marker]=plot.layout.shapes;
  const [label]=plot.layout.annotations;

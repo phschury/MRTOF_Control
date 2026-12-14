@@ -76,8 +76,14 @@ export function parseNubase(text) {
   return entries;
 }
 
-export function lookupIon(entries, formula, charge) {
+export function lookupIon(entries, formula, charge, chargeSource) {
   if (!Number.isSafeInteger(charge) || charge < 1) {
+    if (chargeSource) {
+      const received = charge === undefined ? 'Charge is missing.'
+        : typeof charge === 'string' ? `Received ${JSON.stringify(charge)} as text.`
+        : `Received ${String(charge)}.`;
+      throw new Error(`${chargeSource} (${formula}) requires a positive integer charge. ${received}`);
+    }
     throw new Error('Charge must be a positive integer.');
   }
   let neutral = 0;
