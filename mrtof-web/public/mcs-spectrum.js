@@ -745,7 +745,8 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   if(!currentState?.spectrum||markerSource(currentState)!==source)return '';
   if(!timingReference)throw new Error('Set Global Reference Timings before predicting ToF.');
   const ion=lookupIon(masses,formula,charge,'Spectrum molecule');
-  const globalIon=lookupIon(masses,timingReference.ion,timingReference.charge,'Global Reference Timings');
+  const globalIon=lookupIon(masses,timingReference.ion??defaultAcquisitionNuclide,
+   timingReference.charge??1,'Global Reference Timings');
   const role=tagIonRoles(acquisitionDefaults.tag0Role)[state.channel];
   const tagFields=role==='reference'?'reference':'unknown';
   const tagIon=lookupIon(masses,acquisitionDefaults[tagFields+'Nuclide']??defaultAcquisitionNuclide,

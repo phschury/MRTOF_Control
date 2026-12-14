@@ -495,7 +495,7 @@ test('detached spectrum Show uses the plotted TAG role and keeps markers indepen
   parentElement:{getBoundingClientRect:()=>({left:0,top:0,width:600,height:400})},
   querySelector:()=>({focus(){},addEventListener:(_event,listener)=>{deleteMarker=listener;}}),
  };
- let submit,channel=1,version=0,globalCharge=1;
+ let submit,channel=1,version=0,globalReference={};
  let setup={tag0Role:'reference',laps:125,unknownNuclide:'Cs133',unknownCharge:1};
  const ionForm={
   elements:{ion:{value:'2C12:O16'},charge:{value:'2'}},
@@ -507,7 +507,7 @@ test('detached spectrum Show uses the plotted TAG role and keeps markers indepen
   const data=url==='/api/session'?{
    token:'test',acquisitionDefaults:setup,
    mcsEjectionTimes:[16223,16223],
-   timingReference:{ion:'Rb85',charge:globalCharge,referenceTime:16231.5156,referenceLaps:1000,bValue:16.216493,noLapTime:15.6226},
+   timingReference:{...globalReference,referenceTime:16231.5156,referenceLaps:1000,bValue:16.216493,noLapTime:15.6226},
   }:{
    version:++version,mode:'live',channel,
    spectrum:{channel,firstBinTimeNs:2548000,binWidthNs:2000,numberOfBins:2,counts:[1,2]},
@@ -521,10 +521,10 @@ test('detached spectrum Show uses the plotted TAG role and keeps markers indepen
  await submit({preventDefault(){}});
  assert.match(output.textContent,/Spectrum molecule .*Received 0/);
  ionForm.elements.charge.value='2';
- globalCharge=undefined;
+ globalReference={ion:'Cs133',charge:0};
  await submit({preventDefault(){}});
- assert.match(output.textContent,/Global Reference Timings .*Rb85.*Charge is missing/);
- globalCharge=1;
+ assert.match(output.textContent,/Global Reference Timings .*Cs133.*Received 0/);
+ globalReference={};
  setup.unknownCharge='1';
  await submit({preventDefault(){}});
  assert.match(output.textContent,/Acquisition unknown ion for tag 1 .*Cs133.*Received "1" as text/);
@@ -541,6 +541,7 @@ test('detached spectrum Show uses the plotted TAG role and keeps markers indepen
  assert.equal(marker.x0,marker.x1);
  assert.ok(Math.abs(marker.x0-2549.568833)<1e-6);
  assert.match(output.textContent,/323 laps/);
+ globalReference={ion:'Rb85',charge:1};
  await refresh();
  assert.deepEqual(plot.layout.shapes,[marker]);
  channel=0;
