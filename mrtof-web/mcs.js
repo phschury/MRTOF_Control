@@ -224,10 +224,9 @@ function readMcsSpectrumSettings(payload) {
  const numberOfBins = binsPerTag ?? displayLength;
  const shift = payload.readUInt32LE(40) & 0xff;
  const binWidthNs = 0.1 * 2 ** shift;
- // BOARDSETTING.fstchan is stored at one quarter of the acquisition
- // delay in bin units (legacy MCS_Client.cpp).
+ // The MCS delay step is independent of histogram bitshift.
  const fstchan = payload.readDoubleLE(176);
- const acquisitionDelayNs = 4 * fstchan * binWidthNs;
+ const acquisitionDelayNs = fstchan * mcsDelayStepNs;
  return {numberOfBins, binsPerTag, shift, binWidthNs, fstchan, acquisitionDelayNs};
 }
 
@@ -258,6 +257,35 @@ export function decodeMcsAcquisitionStatus(payload) {
 
 async function readAcquisitionStatus(target, connect) {
  return decodeMcsAcquisitionStatus(await readBlock(target, ':2:0', 56, connect));
+}
+
+// Read only the packed status and native settings blocks, independently of the plot.
+export async function readMcsState(target, {connect = net.createConnection} = {}) {
+ target = config(target);
+ const result = {ip:target.ip, port:target.port};
+ try {
+  const data = await readBlock(target, ':2:0', 56, connect);
+  if (data.length !== 56) throw Error('Unexpected MCS status length: ' + data.length);
+  result.status = {
+   startEvents:data.readUInt32BE(0), runtimeSeconds:data.readDoubleBE(4),
+   totalCounts:data.readDoubleBE(12), roiCounts:data.readDoubleBE(20),
+   roiRate:data.readDoubleBE(28), sweeps:data.readDoubleBE(36),
+   started:data.readDoubleBE(44), maxValue:data.readUInt32BE(52),
+  };
+ } catch (error) { result.statusError = error.message; }
+ try {
+  const data = await readBlock(target, ':T:0:', 16 * 1024, connect);
+  if (data.length < 184) throw Error('Incomplete MCS settings: ' + data.length + ' bytes');
+  const settings = readMcsSpectrumSettings(data);
+  result.settings = {...settings, displayLength:data.readInt32LE(0), xBins:data.readInt32LE(36),
+   presetFlags:data.readUInt32LE(84),
+   sweepPreset:data.readDoubleLE(168)};
+  if (data.length >= 476) {
+   result.files = {saveFlags:data.readUInt32LE(192), autoIncrement:data.readUInt32LE(196),
+    filename:readMcsFilename(data)};
+  } else result.fileError = 'Incomplete file settings (' + data.length + ' bytes received).';
+ } catch (error) { result.settingsError = error.message; }
+ return {...result, readAt:new Date().toISOString()};
 }
 
 async function readRuntime(target, connect) {

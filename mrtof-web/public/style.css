@@ -730,10 +730,22 @@ body {
 }
 
 .trap-preset-dialog label small {
+  float: right;
+  font-variant-numeric: tabular-nums;
   font-weight: 400;
   color: #596575;
 }
 
+.trap-preset-dialog label small.near-limit {
+  color: #a33711;
+  font-weight: 700;
+}
+
+.trap-preset-dialog textarea + label {
+  margin-top: 0.75rem;
+}
+
+.preset-save-names,
 #trapSaveForm input, #hvSaveForm input,
 #trapSaveForm textarea, #hvSaveForm textarea,
 #trapPresetList, #hvPresetList,
@@ -937,6 +949,64 @@ body {
 
 .trap-diagram {
   min-width: 760px;
+}
+
+.trap-rf-controls {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 41% 21% 38%;
+  justify-items: center;
+  align-items: start;
+  padding-top: 0.6rem;
+  container-type: inline-size;
+}
+
+.trap-rf-controls > div {
+  --rf-field-height: calc(1.6em + 2px);
+  margin-top: calc(2 * var(--rf-field-height));
+  display: grid;
+  grid-template-columns: auto 10cqw;
+  align-items: center;
+  gap: 0.35em 0.6em;
+  font-size: clamp(0.8rem, 1.5cqw, 1.25rem);
+  font-weight: 600;
+  text-align: right;
+}
+
+/* Let the Phase row overlap the blank top of the assembly image. */
+.trap-rf-controls > div:has(#flat-phase) {
+  margin-bottom: calc(-1 * var(--rf-field-height) - 0.35em);
+}
+
+.trap-frequency {
+  position: relative;
+  display: grid;
+  align-items: center;
+}
+
+.trap-frequency label {
+  position: absolute;
+  left: calc(100% + 0.35em);
+  font-weight: 400;
+}
+
+.trap-rf-controls sub {
+  line-height: 0;
+}
+
+.trap-rf-controls input[type="number"] {
+  box-sizing: border-box;
+  height: var(--rf-field-height);
+  width: 100%;
+  min-width: 0;
+  padding: 0.2em;
+  border: 1px solid #77746c;
+  border-radius: 4px;
+  font: inherit;
+  font-weight: 400;
+  text-align: center;
+  appearance: textfield;
 }
 
 .trap-labels {
@@ -1153,6 +1223,35 @@ body {
   width: 23%;
 }
 
+.function-generators td:nth-child(3) { width: 31%; }
+.function-generators td:last-child { width: 19%; }
+
+.device-ip {
+  display: inline-grid;
+  position: relative;
+  vertical-align: middle;
+  min-height: 1.55em;
+  font: 0.9rem Arial, sans-serif;
+}
+.device-ip::before {
+  content: "255.255.255.255——";
+  visibility: hidden;
+  grid-area: 1 / 1;
+}
+.device-ip input {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  font: inherit;
+}
+#afgErrors { color: #b00000; font-weight: 600; }
+.trap-rf-controls input[type="number"].afg-mismatch { background-color: #ffd6d6; }
+#afgReadback { font-size: 0.9rem; }
+#afgReadback [data-warning], .trap-rf-controls input:invalid {
+  color: #851414;
+  background: #ffebdf;
+}
+
 .device-fields input,
 .device-fields select {
   box-sizing: border-box;
@@ -1318,6 +1417,7 @@ body {
   gap: 6px;
 }
 .daq-heading button { width: auto; }
+.daq-state-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .daq-actions { margin-top: 14px; flex-wrap: wrap; align-items: flex-end; }
 #acquisitionRunStatus { white-space: pre-line; overflow-wrap: anywhere; }
 .daq-actions span { color: #43566b; font-weight: 600; }
@@ -1335,6 +1435,13 @@ body {
 }
 
 #acquisitionTimingDialog::backdrop,
+#mcsStateDialog { width: min(38rem, 92vw); max-height: 85vh; box-sizing: border-box; overflow: auto; }
+#mcsStateDialog h2, #mcsStateDialog dl { margin: 0; }
+#mcsStateDialog h3 { font-size: 1rem; margin: 1em 0 .4em; color: #194d72; }
+#mcsStateDialog dl { display: grid; grid-template-columns: 1fr 1fr; }
+#mcsStateDialog :is(dt, dd) { padding: .25em 0; border-bottom: 1px solid #dae4ec; }
+#mcsStateDialog dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+#mcsStateDialog::backdrop,
 #acquisitionDiagnosticsDialog::backdrop { background: rgb(23 40 57 / 50%); }
 #acquisitionDiagnosticsDialog { width: min(32rem, 90vw); box-sizing: border-box; }
 #acquisitionHeaderPreview { max-height: none; overflow-wrap: anywhere; }

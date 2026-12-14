@@ -1,5 +1,7 @@
+import {afgConfiguration} from './public/afg-status.js';
+import {afgModel,afgTraps,allowedAmplitude,limitFields,readAfg,validLimit} from './afg.js';
 import http from 'node:http';
-import {MCS_PORT,prepareMcsAcquisition,readMcsSpectrum,startMcsAcquisition,stopMcsAcquisition} from './mcs.js';
+import {MCS_PORT,prepareMcsAcquisition,readMcsState,readMcsSpectrum,startMcsAcquisition,stopMcsAcquisition} from './mcs.js';
 import {createMcsMonitor} from './mcs-monitor.js';
 import {TEMPERATURE_MONITOR_PORT,readMrtofTemperature} from './temperature-monitor.js';
 import {prepareMcsFit,runMcsFit} from './mcs-fit.js';
@@ -23,7 +25,8 @@ import {networkInterfaces} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {addresses,hex,config,compile,exchange} from './protocol.js';
 const deviceFields=['ip','port','mrtofHvIP','mrtofHvPort','dacIP','dacPort','steererIP','steererPort','mcsIP','mcsPort'];
-const extraDeviceFields=['temperatureMonitorIP','temperatureMonitorPort'];
+const extraDeviceFields=['temperatureMonitorIP','temperatureMonitorPort',
+ 'referenceAfgIP','flatAfgIP','analyteAfgIP'];
 const plotPngNames=new Map([['spectrum','time-of-flight'],['rate','rate-meter']]);
 const pngSignature=Buffer.from('89504e470d0a1a0a','hex');
 const deviceVersions={
@@ -31,12 +34,20 @@ const deviceVersions={
  dacVersion:['','100V','140V','200V','350V'],steererVersion:['','100V','140V','200V','350V'],
  mcsVersion:['MCS6'],temperatureMonitorVersion:[''],
 };
+const afgModels=['',afgModel];
+const deviceChoices={...deviceVersions,
+ referenceAfgModel:afgModels,flatAfgModel:afgModels,analyteAfgModel:afgModels,
+};
 function normalizeDevicePreferences(values={}) {
  const preferences=Object.fromEntries([...deviceFields,...extraDeviceFields].map(field=>[
   field,typeof values[field]==='string'?values[field].trim():field==='port'?'4001':'']));
- for(const [field,enabled] of Object.entries(deviceVersions)){
+ for(const [field,enabled] of Object.entries(deviceChoices)){
   const saved=typeof values[field]==='string'?values[field].trim():undefined;
   preferences[field]=enabled.includes(saved)?saved:enabled[0];
+ }
+ for(const key of limitFields){
+  const value=values[key];
+  preferences[key]=validLimit(value)?value.trim():'';
  }
  return preferences;
 }
@@ -62,7 +73,7 @@ function migrateParameters(input){
  };
 }
 
-export function createApp({live=false,logTemperatures=false,logMcs=false,transport=exchange,trapDacReader=readTrapDacSnapshot,trapDacWriter=writeAndReadTrapDacChannel,mcsReader=readMcsSpectrum,mcsStarter=startMcsAcquisition,mcsStopper=stopMcsAcquisition,nasAdminPort=0,nasConnector=connectNas,settingsFile=new URL('./settings.json',import.meta.url),trapPresetsFile=new URL('./trap-presets.json',import.meta.url),mrtofPresetsFile=new URL('./mrtof-presets.json',import.meta.url),host='127.0.0.1'}={}) {
+export function createApp({live=false,afgReader=readAfg,logTemperatures=false,logMcs=false,transport=exchange,trapDacReader=readTrapDacSnapshot,trapDacWriter=writeAndReadTrapDacChannel,mcsReader=readMcsSpectrum,mcsStarter=startMcsAcquisition,mcsStopper=stopMcsAcquisition,nasAdminPort=0,nasConnector=connectNas,settingsFile=new URL('./settings.json',import.meta.url),trapPresetsFile=new URL('./trap-presets.json',import.meta.url),mrtofPresetsFile=new URL('./mrtof-presets.json',import.meta.url),host='127.0.0.1'}={}) {
  const trapPresets=createTrapPresetStore(trapPresetsFile);
  const mrtofPresets=createTrapPresetStore(mrtofPresetsFile,{
   validate:input=>validateTrapPreset(input,{fieldIds:kekVoltageFieldIds}),
@@ -221,6 +232,36 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
   controlUpdates.set(key,update);
   for(const response of controlClients)sendControlUpdate(response,update);
  }
+ let afgPending;
+ async function readAfgs(prefs,configuration){
+  const readings={};
+  for(const trap of afgTraps){
+   const ip=prefs[trap+'AfgIP'],model=prefs[trap+'AfgModel'];
+   if(!ip&&!model)continue;
+   try{
+    const data=await afgReader({ip,model});
+    const limit=prefs[trap+'AfgMaxVpp'];
+    let warning='';
+    if(!limit)warning='No maximum configured';
+    else if(data.amplitudeUnit!=='VPP'||data.amplitude===null)warning='Cannot compare with Vpp limit';
+    else if(!allowedAmplitude(prefs,trap,data.amplitude))warning='Exceeds '+limit+' Vpp maximum';
+    readings[trap]={...data,warning};
+   }catch(e){readings[trap]={error:e.message};}
+  }
+  const snapshot={configuration,readings,readAt:Date.now()};
+  if(configuration===afgConfiguration(settings.devicePreferences))publishControl('afg',snapshot);
+  return snapshot;
+ }
+ function pollAfgs(){
+  const prefs=settings.devicePreferences??{};
+  const configuration=afgConfiguration(prefs);
+  if(afgPending?.configuration===configuration)return afgPending.promise;
+  const promise=readAfgs(prefs,configuration).finally(()=>{
+   if(afgPending?.promise===promise)afgPending=undefined;
+  });
+  afgPending={configuration,promise};
+  return promise;
+ }
  let acquisitionFolder, acquisitionTimer;
  function currentAcquisitionFolder(){
   const now=new Date();
@@ -308,13 +349,13 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
      const start=query.get('target')===key&&Number.isSafeInteger(offset)&&offset>=0&&offset<=samples.length ? offset : 0;
      return reply(200,{target:key,start,next:samples.length,samples:samples.slice(start),error:state?.error,simulation:!live});
     }
-    const files={'/':'index.html','/rate-meter.html':'rate-meter.html','/spectrum.html':'spectrum.html','/trap-voltages.js':'trap-voltages.js','/mrtof-voltages.js':'mrtof-voltages.js','/mrtof-voltages.css':'mrtof-voltages.css','/trap-assembly.png':'trap-assembly.png','/mrtof-electrodes.png':'mrtof-electrodes.png','/mrtof-hv-panel.png':'mrtof-hv-panel.png','/durations.js':'durations.js','/readback.js':'readback.js','/timing-plot.js':'timing-plot.js','/timing-table.js':'timing-table.js','/vendor/plotly/plotly-basic.min.js':'vendor/plotly/plotly-basic.min.js','/calculator.js':'calculator.js','/app.js':'app.js','/style.css':'style.css','/seed.json':'seed.json','/acquisition-panel.js':'acquisition-panel.js','/mcs-spectrum.js':'mcs-spectrum.js','/mcs-fit-ui.js':'mcs-fit-ui.js','/device-preferences.js':'device-preferences.js','/acquisition.js':'acquisition.js','/acquisition-numbers.js':'acquisition-numbers.js','/nubase_4.mas20.txt':'nubase_4.mas20.txt'};
+    const files={'/':'index.html','/afg-status.js':'afg-status.js','/rate-meter.html':'rate-meter.html','/spectrum.html':'spectrum.html','/trap-voltages.js':'trap-voltages.js','/mrtof-voltages.js':'mrtof-voltages.js','/mrtof-voltages.css':'mrtof-voltages.css','/trap-assembly.png':'trap-assembly.png','/mrtof-electrodes.png':'mrtof-electrodes.png','/mrtof-hv-panel.png':'mrtof-hv-panel.png','/durations.js':'durations.js','/readback.js':'readback.js','/timing-plot.js':'timing-plot.js','/timing-table.js':'timing-table.js','/vendor/plotly/plotly-basic.min.js':'vendor/plotly/plotly-basic.min.js','/calculator.js':'calculator.js','/app.js':'app.js','/style.css':'style.css','/seed.json':'seed.json','/acquisition-panel.js':'acquisition-panel.js','/mcs-spectrum.js':'mcs-spectrum.js','/mcs-fit-ui.js':'mcs-fit-ui.js','/device-preferences.js':'device-preferences.js','/acquisition.js':'acquisition.js','/acquisition-numbers.js':'acquisition-numbers.js','/nubase_4.mas20.txt':'nubase_4.mas20.txt'};
     if(!files[req.url])return reply(404,{error:'Not found'});
     const data=await readFile(new URL('./public/'+files[req.url],import.meta.url));res.writeHead(200,{'Content-Type':req.url.endsWith('.js')?'text/javascript':req.url.endsWith('.css')?'text/css':req.url.endsWith('.json')?'application/json':req.url.endsWith('.png')?'image/png':req.url.endsWith('.txt')?'text/plain; charset=utf-8':'text/html','Content-Security-Policy':"default-src 'self'; img-src 'self' data: blob:; style-src 'self'; style-src-elem 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",'Cache-Control':'no-store'});return res.end(data);
    }
    const presetPath=req.url?.replace(/\/(load|delete)$/, '');
    const presetStore=presetRoutes.get(presetPath);
-   if(req.method!=='POST'||(!presetStore&&!['/api/acquisition/default','/api/mcs/spectrum','/api/mcs/fit','/api/mcs/header-preview','/api/mcs/start','/api/mcs/stop','/api/mcs/plot-png','/api/data-server-mount','/api/connect-nas','/api/trap-dac/read','/api/trap-dac/write','/api/trap-dac/write-all','/api/trap-dac-connections','/api/device-preferences','/api/timing-reference','/api/hv/calibration','/api/hv/write','/api/hv/read','/api/stage','/api/read','/api/activate','/api/calculate','/api/timing-preview','/api/save','/api/timing-default','/api/rf-wait'].includes(req.url)))return reply(404,{error:'Not found'});
+   if(req.method!=='POST'||(!presetStore&&!['/api/acquisition/default','/api/mcs/spectrum','/api/mcs/fit','/api/mcs/header-preview','/api/mcs/state','/api/mcs/start','/api/mcs/stop','/api/mcs/plot-png','/api/data-server-mount','/api/connect-nas','/api/afg/read','/api/trap-dac/read','/api/trap-dac/write','/api/trap-dac/write-all','/api/trap-dac-connections','/api/device-preferences','/api/timing-reference','/api/hv/calibration','/api/hv/write','/api/hv/read','/api/stage','/api/read','/api/activate','/api/calculate','/api/timing-preview','/api/save','/api/timing-default','/api/rf-wait'].includes(req.url)))return reply(404,{error:'Not found'});
    if(req.headers['x-mrtof-token']!==token||!req.headers['content-type']?.startsWith('application/json'))return reply(403,{error:'Invalid session token or content type. Refresh this page if the server was restarted.'});
    const requestLimit=req.url==='/api/mcs/plot-png'?12*1024*1024:20000;
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>requestLimit)throw Error('Request too large');}const b=JSON.parse(raw);
@@ -394,6 +435,15 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
     const setup=prepareMcsAcquisition(b?.setup,b?.timing?.parameters);
     return reply(200,{commentCommands:setup.commentCommands});
    }
+   if(req.url==='/api/mcs/state'){
+    if(!live)return reply(409,{error:'MCS state is unavailable in simulation mode.'});
+    const target=configuredMcsTarget();
+    if(!target)return reply(400,{error:'Set the MCS IP in Preferences first.'});
+    if(busy)return reply(409,{error:'Another device or settings transaction is running.'});
+    busy=true;
+    try{return reply(200,await readMcsState(target));}
+    finally{busy=false;}
+   }
    if(req.url==='/api/mcs/start'||req.url==='/api/mcs/stop'){
     if(!live)return reply(409,{error:'Live MCS acquisition is unavailable in simulation mode.'});
     const starting=req.url==='/api/mcs/start';
@@ -403,7 +453,7 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
     const setup=starting?prepareMcsAcquisition(b.setup,b.timing?.parameters):null;
     const runNumber=starting?b.setup?.run:undefined;
     if(runNumber!==undefined&&(!validAcquisitionNumber(runNumber,acquisitionNumberRules.run)||!Number.isSafeInteger(runNumber+1))){
-     return reply(400,{error:'Enter a positive Run# that can be incremented.'});
+     return reply(400,{error:'Enter a nonnegative Run# that can be incremented.'});
     }
     let beforeStart;
     if(starting&&b.timing!==undefined){
@@ -428,8 +478,12 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
      let result;
      if(starting){
       const acquisitionRunFolder=currentAcquisitionFolder();
-      await mcsStarter(target,setup,{beforeStart});
-      result={listPath:setup.listPath};
+      try{
+       await mcsStarter(target,setup,{beforeStart});
+       result={listPath:setup.listPath};
+      }catch(error){
+       result={error:error.message};
+      }
       if(runNumber!==undefined&&acquisitionRunFolder===currentAcquisitionFolder()){
        result.nextRun=runNumber+1;
        try{
@@ -440,6 +494,7 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
         result.runSaveError='Could not save the next Run# on the server. '+error.message;
        }
       }
+      if('error' in result)return reply(502,result);
      }else result=await mcsStopper(target,b?.fallback);
      mcsMonitor.refreshAfterAcquisitionChange();
      publish('mcs',randomUUID());
@@ -528,6 +583,11 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
      }
      return reply(502,failure);
     }finally{trapDacWriteInFlight=false;}
+   }
+   if(req.url==='/api/afg/read'){
+    if(!live)return reply(200,{mode:'simulation'});
+    if(b?.explicitRead!==true)return reply(400,{error:'Use Read AFGs to request readings.'});
+    return reply(200,await pollAfgs());
    }
    if(req.url==='/api/trap-dac/read'){
     if(!live)return reply(200,{mode:'simulation'});
@@ -648,12 +708,15 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
      if(!b?.devicePreferences||!deviceFields.every(field=>typeof b.devicePreferences[field]==='string'))
       return reply(400,{error:'Enter IP and port settings for each device. Unused fields may be blank.'});
      submitted=b.devicePreferences;
+     for(const field of limitFields)
+      if(Object.hasOwn(submitted,field)&&!validLimit(submitted[field]))
+       return reply(400,{error:'Max Set Value must be positive in Vpp or blank to disable amplitude entry.'});
      for(const field of extraDeviceFields)
       if(Object.hasOwn(submitted,field)&&typeof submitted[field]!=='string')
-       return reply(400,{error:'Enter valid Temperature Monitor IP and port settings.'});
-     for(const [field,enabled] of Object.entries(deviceVersions))
+       return reply(400,{error:'Enter device addresses and ports as text.'});
+     for(const [field,enabled] of Object.entries(deviceChoices))
       if(Object.hasOwn(submitted,field)&&(typeof submitted[field]!=='string'||!enabled.includes(submitted[field].trim())))
-       return reply(400,{error:'Unsupported or disabled device version: '+field});
+       return reply(400,{error:'Unsupported or disabled device version or model: '+field});
     }
     // Partial version saves never overwrite unsaved address/port edits.
     const devicePreferences=normalizeDevicePreferences({...settings.devicePreferences,...submitted});
@@ -667,6 +730,10 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
        (key.startsWith('hv:')&&(old?.mrtofHvIP!==devicePreferences.mrtofHvIP||old?.mrtofHvPort!==devicePreferences.mrtofHvPort)))controlUpdates.delete(key);
      }
      publish('preferences',devicePreferences);
+     if(live&&server.listening&&afgConfiguration(old)!==afgConfiguration(devicePreferences)){
+      controlUpdates.delete('afg');
+      void pollAfgs();
+     }
      if(!versionOnly)void pollTemperatures();
      return reply(200,{devicePreferences});
     }finally{busy=false;}
@@ -850,6 +917,14 @@ export function createApp({live=false,logTemperatures=false,logMcs=false,transpo
    }finally{busy=false;}
   }catch(e){reply(e.httpStatus??400,{error:e.message,code:e.code||'REQUEST_ERROR',details:e.details});}
  });
+ if(live){
+  let afgTimer;
+  server.on('listening',()=>{
+   void pollAfgs();
+   afgTimer=setInterval(pollAfgs,5*60*1000).unref();
+  });
+  server.on('close',()=>clearInterval(afgTimer));
+ }
  if(live&&logMcs){
   server.on('listening',mcsMonitor.start);
   server.on('close',mcsMonitor.stop);

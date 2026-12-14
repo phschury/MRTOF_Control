@@ -1,3 +1,4 @@
+import {afgNames,afgConfiguration,afgStatus} from './afg-status.js';
 import { acquisitionTimingOverrides, calibratedNoLapTime } from './acquisition.js';
 import {basicTimingSlots,vetoTimingSlots} from './calculator.js';
 import {durationsFromTicks,roundTimingInput} from './durations.js';
@@ -42,6 +43,15 @@ const connectionFields={
  mcsPort:'mrtof.mcsPort',
  temperatureMonitorIP:'mrtof.temperatureMonitorIP',
  temperatureMonitorPort:'mrtof.temperatureMonitorPort',
+ referenceAfgIP:'mrtof.referenceAfgIP',
+ flatAfgIP:'mrtof.flatAfgIP',
+ analyteAfgIP:'mrtof.analyteAfgIP',
+ referenceAfgModel:'mrtof.referenceAfgModel',
+ flatAfgModel:'mrtof.flatAfgModel',
+ analyteAfgModel:'mrtof.analyteAfgModel',
+ referenceAfgMaxVpp:'mrtof.referenceAfgMaxVpp',
+ flatAfgMaxVpp:'mrtof.flatAfgMaxVpp',
+ analyteAfgMaxVpp:'mrtof.analyteAfgMaxVpp',
  fpgaVersion:'mrtof.fpgaVersion',
  mrtofHvVersion:'mrtof.mrtofHvVersion',
  dacVersion:'mrtof.dacVersion',
@@ -61,7 +71,82 @@ const versionController=createDeviceVersionController({
  saveButton:savePreferencesButton,status:preferencesStatus,request,confirmChange:message=>window.confirm(message),
 });
 versionController.setBusy(true);
+
+const afgOutput=$('afgReadback');
+let afgRevision=0, afgConfig, afgReadings={};
+function compareAfgs(){
+ const errors=[];
+ for(const [trap,name] of Object.entries(afgNames)){
+  const frequency=$(trap+'-frequency'), amplitude=$(trap+'-v-afg');
+  const status=afgStatus(afgReadings[trap],frequency.valueAsNumber,amplitude.valueAsNumber);
+  frequency.classList.toggle('afg-mismatch',status.frequency);
+  amplitude.classList.toggle('afg-mismatch',status.amplitude);
+  if(status.error)errors.push(name+' AFG: '+status.error);
+ }
+ $('afgErrors').textContent=errors.join(' · ');
+}
+document.querySelector('.trap-rf-controls').addEventListener('input',compareAfgs);
+document.querySelector('.trap-rf-controls').addEventListener('change',compareAfgs);
+function applyAfgLimits(values){
+ const next=afgConfiguration(values);
+ if(afgConfig===next)return;
+ afgConfig=next;
+ afgReadings={};
+ compareAfgs();
+ afgRevision++;
+ afgOutput.replaceChildren();
+ for(const trap of Object.keys(afgNames)){
+  const field=$(trap+'-v-afg');
+  const limit=values[trap+'AfgMaxVpp'];
+  field.disabled=!(Number(limit)>0);
+  field.min='0';
+  field.max=limit||'';
+  field.title=field.disabled?'Save a positive Max Set Value in Preferences to enable entry.':'Maximum '+limit+' Vpp';
+  if(field.disabled||!field.validity.valid)field.value='';
+ }
+}
+applyAfgLimits({});
+for(const trap of Object.keys(afgNames)){
+ const field=$(trap+'-v-afg');
+ field.addEventListener('input',()=>{if(!field.validity.valid)field.reportValidity();});
+ field.addEventListener('change',()=>{if(!field.validity.valid)field.value='';});
+}
+$('afgRead').addEventListener('click',async()=>{
+ const revision=afgRevision;
+ $('afgRead').disabled=true;
+ afgOutput.textContent='Reading AFGs…';
+ try{
+  const snapshot=await request('afg/read',{explicitRead:true});
+  if(revision!==afgRevision)return;
+  if(snapshot.mode==='simulation')afgOutput.textContent='Simulation mode. No AFGs contacted.';
+  else showAfgReadings(snapshot);
+ }catch(error){
+  if(revision===afgRevision)afgOutput.textContent=error.message;
+ }finally{$('afgRead').disabled=false;}
+});
+function showAfgReadings({configuration,readings}){
+  if(configuration!==afgConfig)return;
+  afgReadings=readings;
+  compareAfgs();
+  afgOutput.textContent=Object.keys(readings).length?'':'Configure the function generators in Preferences.';
+  for(const [trap,data] of Object.entries(readings)){
+   const row=document.createElement('div');
+   const units={VPP:'Vpp',VRMS:'Vrms',DBM:'dBm'};
+   const parts=data.error?[data.error]:[
+    data.waveform,
+    data.frequencyHz===null?null:data.frequencyHz/1e6+' MHz',
+    data.amplitude===null?null:data.amplitude+' '+units[data.amplitudeUnit],
+    data.burst?'Burst on':'Burst off',
+    data.phaseDeg===null?null:'Phase '+data.phaseDeg+'°',
+    data.warning,
+   ];
+   row.textContent=afgNames[trap]+' CH1 · '+parts.filter(Boolean).join(' · ');
+   if(data.error||data.warning)row.dataset.warning='true';
+   afgOutput.append(row);
+  }
+}
 function showDevicePreferences(values){
+ applyAfgLimits(values);
  for(const id of preferenceIDs)if(typeof values[id]==='string')$(id).value=values[id];
  versionController.synchronize(values);
 }
@@ -72,7 +157,7 @@ async function saveDevicePreferences(importBrowserSettings=false){
  try{
   const {devicePreferences}=await request('device-preferences',{devicePreferences:submitted,importBrowserSettings});
   if(connectionIDs.every(id=>$(id).value.trim()===submitted[id]))showDevicePreferences(devicePreferences);
-  else versionController.synchronize(devicePreferences);
+  else {applyAfgLimits(devicePreferences);versionController.synchronize(devicePreferences);}
   preferencesStatus.textContent='Device preferences saved on the server.';
  }catch(error){
   preferencesStatus.textContent='Could not save device preferences. '+error.message;
@@ -432,6 +517,9 @@ export function requestMcsAcquisition(setup, settings, tags) {
  const body=mcsAcquisitionRequest(setup,settings,tags);
  stageID=null;stagedSnapshot=null;gate();
  return request('mcs/start',{...body,exec:true});
+}
+export function requestMcsState() {
+ return request('mcs/state',{});
 }
 export function requestMcsStop(fallback) {
  return request('mcs/stop',{fallback});
@@ -807,6 +895,7 @@ function applyQueuedTiming(){
 
 export function receiveControlUpdate({key,value,origin}){
  if(origin===controlClient){
+  if(key==='preferences')applyAfgLimits(value);
   if(key==='timing')queuedTiming=null;
   if(key==='fpga-readback'||key==='fpga-stage')queuedReadback=null;
   return;
@@ -814,6 +903,8 @@ export function receiveControlUpdate({key,value,origin}){
  if(key==='timing'){
   queuedTiming=value;
   applyQueuedTiming();
+ }else if(key==='afg'){
+  showAfgReadings(value);
  }else if(key==='preferences'){
   const before=target();
   showDevicePreferences(value);

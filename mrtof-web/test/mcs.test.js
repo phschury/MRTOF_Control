@@ -4,10 +4,10 @@ import {EventEmitter} from 'node:events';
 import {mkdtemp, readFile, writeFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {decodeMcsSettings, decodeMcsAcquisitionStatus, prepareMcsAcquisition, readMcsSpectrum, startMcsAcquisition, stopMcsAcquisition} from '../mcs.js';
+import {readMcsState, decodeMcsSettings, decodeMcsAcquisitionStatus, prepareMcsAcquisition, readMcsSpectrum, startMcsAcquisition, stopMcsAcquisition} from '../mcs.js';
 import {createApp} from '../server.js';
 import {compile} from '../protocol.js';
-import {initializeMcsPlot, markerLabelOffsets, MCS_VIEW_REFRESH_MS, spectrumTrace, rateContextRegion, rateTraces, rateHoverValue, rateHistoryCsv} from '../public/mcs-spectrum.js';
+import {initializeMcsPlot, markerLabelOffsets, MCS_VIEW_REFRESH_MS, spectrumTrace, spectrumCountRange, rateContextRegion, rateTraces, rateHoverValue, rateHistoryCsv} from '../public/mcs-spectrum.js';
 import {createMcsMonitor,createMcsRateHistory,MCS_REFRESH_MS} from '../mcs-monitor.js';
 import {readMrtofTemperature} from '../temperature-monitor.js';
 import {acquisitionTimingOverrides, memoHeader} from '../public/acquisition.js';
@@ -77,7 +77,7 @@ test('MCS writes list-header comments and verifies active settings after startin
     payload.writeUInt32LE(mismatch?6:5,40);
     payload.writeUInt32LE(mismatch?1:5,84);
     payload.writeDoubleLE(mismatch?10:input.sweeps,168);
-    payload.writeDoubleLE(mismatch?0:493605,176);
+    payload.writeDoubleLE(mismatch?0:setup.firstChannel,176);
     payload.writeUInt32LE(mismatch?1:2,192);
     payload.writeUInt32LE(mismatch?1:0,196);
     if(!mismatch)payload.write(running && activeFilename !== undefined ? activeFilename : setup.mpaPath,220,'ascii');
@@ -250,10 +250,10 @@ test('MCS settings and TAG spectra match the pi-steerer wire formats', async () 
  const taggedMap=settingsBlock(20096);
  taggedMap.writeInt32LE(10048,36);
  assert.equal(decodeMcsSettings(taggedMap).numberOfBins,10048);
- assert.deepEqual(decodeMcsSettings(settingsBlock()), {numberOfBins: 4, binWidthNs: 0.8, fstchan:1250, acquisitionDelayNs:4000, firstBinTimeNs: 4000});
+ assert.deepEqual(decodeMcsSettings(settingsBlock()), {numberOfBins: 4, binWidthNs: 0.8, fstchan:1250, acquisitionDelayNs:8000, firstBinTimeNs: 8000});
  assert.throws(() => decodeMcsSettings(Buffer.alloc(20)), /Incomplete/);
  assert.throws(() => decodeMcsSettings(settingsBlock(-1)), /Invalid/);
- assert.deepEqual(decodeMcsSettings(settingsBlock(4, -1250).subarray(0,184)), {numberOfBins: 4, binWidthNs: 0.8, fstchan:-1250, acquisitionDelayNs:-4000, firstBinTimeNs: -4000});
+ assert.deepEqual(decodeMcsSettings(settingsBlock(4, -1250).subarray(0,184)), {numberOfBins: 4, binWidthNs: 0.8, fstchan:-1250, acquisitionDelayNs:-8000, firstBinTimeNs: -8000});
  assert.equal(decodeMcsSettings(settingsBlock(1_000_001)).numberOfBins, 1_000_001);
  assert.throws(() => decodeMcsSettings(settingsBlock(4, NaN)), /Invalid MCS time-of-flight/);
  const commands = [];
@@ -291,7 +291,7 @@ test('MCS settings and TAG spectra match the pi-steerer wire formats', async () 
  assert.equal(result.runtimeMs,30000);
  assert.deepEqual(result.counts, counts);
  assert.equal(result.channel, 1);
- assert.deepEqual(spectrumTrace(result).x, [4, 4.0008, 4.0016, 4.0024]);
+ assert.deepEqual(spectrumTrace(result).x, [8, 8.0008, 8.0016, 8.0024]);
  const tag0 = await readMcsSpectrum({ip: '127.0.0.1', port: 6342}, 0, {connect});
  assert.deepEqual(commands, [':T:0:', ':2:0', ':D:0:1:0:4', ':2:0', ':T:0:', ':2:0', ':D:0:0:0:4', ':2:0']);
  assert.deepEqual(tag0.counts, counts);
@@ -399,8 +399,9 @@ test('MCS route uses saved settings, needs a token, and is isolated in simulatio
   const rejected=await request(live,'/api/mcs/start',token,{exec:true,setup:{...setup,run:2},timing});
   assert.equal(rejected.status,502);
   assert.match(JSON.parse(rejected.body).error,/FPGA readback differs/);
+  assert.equal(JSON.parse(rejected.body).nextRun,3);
   const restarted=createApp({settingsFile});
-  assert.equal(JSON.parse((await request(restarted,'/api/session')).body).acquisitionDefaults.run,2);
+  assert.equal(JSON.parse((await request(restarted,'/api/session')).body).acquisitionDefaults.run,3);
   assert.equal(fpgaCommands.includes('Z00\r\n'),false);
   assert.equal(starts.length,2);
   const fallback={folder:setup.folder,filename:setup.filename};
@@ -609,6 +610,15 @@ test('detached spectrum Show uses the plotted TAG role and keeps markers indepen
  assert.ok(Math.abs(plot.layout.shapes[0].x0-16799.092855)<1e-6);
 });
 
+test('TOF count limits follow visible histogram steps on both scales',()=>{
+ const trace={x:[1,2,3,4,5],y:[100,10,5,null,200]};
+ assert.deepEqual(spectrumCountRange(trace,null,'linear'),[0,240]);
+ assert.deepEqual(spectrumCountRange(trace,[2,4],'linear'),[0,12]);
+ assert.deepEqual(spectrumCountRange(trace,[2.5,4],'log'),[Math.log10(0.8),Math.log10(12)]);
+ assert.deepEqual(spectrumCountRange(trace,[4,4.5],'log'),[Math.log10(0.8),Math.log10(1.2)]);
+ assert.deepEqual(spectrumCountRange({x:[1],y:[0]},null,'linear'),[0,1.2]);
+});
+
 test('browser refreshes cached state, preserves spectrum zoom and labels stale data', async () => {
  let interval, poll, fail=false, simulation=false, version=0, binWidthNs=0.8;
  const plot={},status={},selector={value:'0',addEventListener(){}};
@@ -627,6 +637,9 @@ test('browser refreshes cached state, preserves spectrum zoom and labels stale d
  assert.equal(interval,MCS_VIEW_REFRESH_MS);
  assert.deepEqual(figures.at(-1).traces[0].y,[1,2]);
  assert.equal(figures.at(-1).layout.yaxis.title.text,'Counts / 0.8 ns');
+ assert.equal(figures.at(-1).layout.yaxis.fixedrange,true);
+ assert.equal(figures.at(-1).layout.yaxis.autorange,false);
+ assert.deepEqual(figures.at(-1).layout.yaxis.range,[0,2.4]);
  const revision=figures.at(-1).layout.uirevision;
  await poll();
  assert.equal(figures.at(-1).layout.uirevision,revision);
@@ -706,8 +719,8 @@ test('MCS stitches sequential 1000-bin segments and skips the final bin (actual 
   assert.deepEqual(result.counts,Array.from({length:20095},(_,i)=>i+1));
   assert.equal(result.limit,20096);
   assert.equal(result.numberOfBins,20095);
-  assert.equal(result.firstBinTimeNs,4000);
-  assert.equal(result.acquisitionDelayNs,4000);
+  assert.equal(result.firstBinTimeNs,8000);
+  assert.equal(result.acquisitionDelayNs,8000);
   assert.equal(result.fstchan,1250);
   assert.equal(result.firstBin,0);
   assert.equal(result.lastBinExclusive,20095);
@@ -748,7 +761,7 @@ test('MCS retains all valid segments and leaves gaps for malformed or failed rep
  const trace=spectrumTrace(result);
  assert.equal(trace.connectgaps,false);
  assert.equal(trace.y[10000],null);
- assert.equal(trace.x[11000],(4000+11000*0.8)/1000);
+ assert.equal(trace.x[11000],(8000+11000*0.8)/1000);
 });
 
 test('MCS reports a total failure if no valid segment is available', async () => {
@@ -980,15 +993,16 @@ test('plot marks a partial refresh and shows acquisition delay without filling g
  assert.match(status.title,/received 196 bytes/);
 });
 
-test('MCS realistic offset uses four times the raw delay but does not scale bin spacing', () => {
- const payload=settingsBlock(20096,2535000);
- payload.writeUInt32LE(4,40);
- const settings=decodeMcsSettings(payload);
- assert.equal(settings.binWidthNs,1.6);
- assert.equal(settings.acquisitionDelayNs,16224000);
- const trace=spectrumTrace({...settings,channel:1,counts:[5,6]});
- assert.equal(trace.x[0],16224);
- assert.ok(Math.abs(trace.x[1]-trace.x[0]-0.0016)<1e-8);
+test('MCS delay stays fixed at 6.4 ns per step while histogram spacing changes', () => {
+ const payload=settingsBlock(20096,2535750);
+ for (const shift of [0,3,4,5,6,10]) {
+  payload.writeUInt32LE(shift,40);
+  const settings=decodeMcsSettings(payload);
+  assert.equal(settings.acquisitionDelayNs,16228800);
+  const trace=spectrumTrace({...settings,channel:1,counts:[5,6]});
+  assert.equal(trace.x[0],16228.8);
+  assert.ok(Math.abs(trace.x[1]-trace.x[0]-0.0001*2**shift)<1e-8);
+ }
 });
 
 test('production-style server lifecycle begins MCS polling before any browser request',async()=>{
@@ -1479,4 +1493,38 @@ test('a false-converged warm fit is retried and only the recovered fit seeds the
  await monitor.poll();
  assert.equal(requests[3].initialFitState.params.amplitude.value,12);
  assert.equal(requests[3].initialFitState.params.center.value,10.0032);
+});
+
+test('MCS state reads only status and settings and preserves the raw delay', async () => {
+ const settings = settingsBlock(400, 2535750);
+ settings.writeUInt32LE(5, 40);
+ settings.writeUInt32LE(200, 36);
+ settings.writeUInt32LE(4, 84);
+ settings.writeDoubleLE(900, 168);
+ settings.writeUInt32LE(2, 192);
+ settings.write('run.mpa', 220);
+ const status = statusBlock(12.5, 3);
+ [100, 80, 6.5, 20].forEach((v,i) => status.writeDoubleBE(v, 12 + i*8));
+ status.writeUInt32BE(17, 52);
+ const mock = rangeMock(() => settings, () => status);
+ const state = await readMcsState({ip:'192.0.2.10',port:6342}, mock);
+ assert.deepEqual(mock.commands, [':2:0', ':T:0:']);
+ assert.deepEqual(state.status, {started:3, runtimeSeconds:12.5, startEvents:18182,
+  totalCounts:100, roiCounts:80, roiRate:6.5, sweeps:20, maxValue:17});
+ assert.equal(state.settings.fstchan, 2535750);
+ assert.equal(state.settings.acquisitionDelayNs, 16228800);
+ assert.equal(state.settings.binsPerTag, 200);
+ assert.equal(state.settings.sweepPreset, 900);
+ assert.deepEqual(state.files, {filename:'run.mpa',saveFlags:2,autoIncrement:0});
+});
+
+test('MCS state retains usable data from incomplete replies', async () => {
+ const target = {ip:'192.0.2.10',port:6342};
+ const partial = await readMcsState(target, rangeMock(() => settingsBlock().subarray(0,184), () => Buffer.alloc(8)));
+ assert.match(partial.statusError, /status length/);
+ assert.equal(partial.settings.fstchan, 1250);
+ assert.match(partial.fileError, /Incomplete/);
+ const missing = await readMcsState(target, rangeMock(() => Buffer.alloc(8)));
+ assert.equal(missing.status.started, 1);
+ assert.match(missing.settingsError, /Incomplete/);
 });

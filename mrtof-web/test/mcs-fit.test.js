@@ -168,6 +168,30 @@ function spectrumElements(){
 const fixture={modelName:'Dual exponential Gaussian (DEG)',model:'dualExpGaussian',params:{center:{value:102,sigma:.001},fwhm:{value:.1,sigma:.01}},metrics:{mrp:510,skewness:.125},fitCurve:[{x:102,y:10}]};
 function event(x,ctrlKey=true){return {clientX:x,clientY:30,ctrlKey,button:0,pointerId:1,preventDefault(){},stopImmediatePropagation(){}};}
 
+test('ROI drag blocks wheel zoom in either direction until release or cancellation',()=>{
+ const elements=spectrumElements(),{plot}=elements;
+ const ui=createMcsFitUI({...elements,redraw(){}});
+ ui.update(state());
+ function wheel(deltaY,blocked){
+  let prevented=false,stopped=false;
+  plot.events.wheel({...event(200,false),deltaY,
+   preventDefault(){prevented=true;},stopImmediatePropagation(){stopped=true;}});
+  assert.equal(prevented,blocked);
+  assert.equal(stopped,blocked);
+ }
+ wheel(20,false);
+ plot.events.pointerdown(event(120));
+ wheel(20,true);
+ wheel(-20,true);
+ plot.events.pointerup(event(320));
+ assert.deepEqual(ui.roi,[101,103]);
+ wheel(-20,false);
+ plot.events.pointerdown(event(220));
+ plot.events.pointercancel(event(320));
+ wheel(20,false);
+ assert.deepEqual(ui.roi,[101,103]);
+});
+
 test('Ctrl-drag, direct DEG fit, Refit, clear fit and cumulative refresh manage one overlay',async()=>{
  const elements=spectrumElements();
  const {plot,menu,clearButton,clearFitButton,fitButton,panel,closePanelButton,handle,refitButton,metricList,metricFields,panelStatus}=elements;

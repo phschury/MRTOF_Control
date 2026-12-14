@@ -1,6 +1,6 @@
-import { acquisitionDefaults, mcsAcquisitionAvailable, previewAcquisitionTiming, receiveControlUpdate, requestMcsAcquisition, requestMcsHeaderPreview, requestMcsStop, saveAcquisitionDefault, saveTimingReference, scaledTimingWarning } from './app.js';
+import { acquisitionDefaults, mcsAcquisitionAvailable, previewAcquisitionTiming, receiveControlUpdate, requestMcsAcquisition, requestMcsHeaderPreview, requestMcsState, requestMcsStop, saveAcquisitionDefault, saveTimingReference, scaledTimingWarning } from './app.js';
 import { calculateAcquisition, defaultAcquisitionNuclide, defaultAnalyteLaps, defaultRelativePosition, defaultTofOffsetUs, lookupIon, memoHeader, memoHeaderLimits, parseNubase, tagIonRoles } from './acquisition.js';
-import { acquisitionNumber, acquisitionNumberRules, mcsBinWidths, relativePositionLimits, stepAcquisitionNumber, timingReferenceNumberRules, validAcquisitionNumber } from './acquisition-numbers.js';
+import { acquisitionNumber, acquisitionNumberRules, mcsBinWidths, relativePositionLimits, runFromMcsFilename, stepAcquisitionNumber, timingReferenceNumberRules, validAcquisitionNumber } from './acquisition-numbers.js';
 
 const setup = document.getElementById('daqSetup');
 const panels = document.getElementById('daqPanels');
@@ -10,6 +10,7 @@ const outputs = {};
 const savedValues = new Map();
 const start = document.getElementById('startAcquisition');
 const stop = document.getElementById('stopAcquisition');
+const readState = document.getElementById('readMcsState');
 const exec = document.getElementById('acquisitionExec');
 const execStatus = document.getElementById('acquisitionExecStatus');
 const runStatus = document.getElementById('acquisitionRunStatus');
@@ -22,6 +23,7 @@ const edges = document.getElementById('acquisitionTimingEdges');
 let candidate;
 let masses;
 let mcsBusy = false;
+let readingState = false;
 
 function panel(title, tone = '') {
   const group = document.createElement('fieldset');
@@ -165,8 +167,8 @@ readout(mcsMassRange, 'highestMassToCharge', 'Highest m/q', 4, 'Mass-to-charge r
 
 const run = panel('Run details');
 input(run, 'nickname', 'Nickname', '', 'text', 'Defaults to the Analyte name followed by @ and the lap count, such as Rb85@100. Enter your own nickname or clear the field and leave it to restore the default.');
-input(run, 'run', 'Run#', 1, 'Positive integer appended to Nickname in the filename. Increments when MCS acquisition starts successfully. Press Enter to save a manual change. It resets to 1 when the Node server advances the dated output folder at midnight.');
-fields.run.min = '1';
+input(run, 'run', 'Run#', 1, 'number', 'Nonnegative integer appended to Nickname. On load, a live MCS filename ending in _0 through _999 sets Run#. Increments after every live start attempt, including failed attempts. Press Enter to save a manual change. It resets to 1 when the Node server advances the dated output folder at midnight.');
+fields.run.min = String(acquisitionNumberRules.run.min);
 fields.run.step = '1';
 fields.run.required = true;
 input(run, 'path', 'Output folder', '', 'text', 'MCS output directory. Defaults to h:\\data\\YYMMDD\\runs\\ using the Node server’s local date. A path in that format advances at midnight. Custom paths are kept.');
@@ -262,6 +264,7 @@ acquisitionEvents.addEventListener('error', () => {
   diagnosticsStatus.textContent = 'Reconnecting to the Node server…';
 });
 let serverFolder;
+let runChanged = false;
 acquisitionEvents.onmessage = event => {
   const folder = JSON.parse(event.data);
   const current = fields.path.value;
@@ -270,6 +273,7 @@ acquisitionEvents.onmessage = event => {
   } else if (serverFolder !== undefined && folder !== serverFolder &&
       current !== folder && isDatedRunsFolder(current)) {
     fields.path.value = folder;
+    runChanged = true;
     fields.run.value = '1';
     savedValues.set(fields.run, 1);
     fields.run.classList.remove('pending-write');
@@ -383,7 +387,7 @@ function update() {
     }
   }
   if (!validRun) {
-    errors.push('Run# must be a positive integer.');
+    errors.push('Run# must be a nonnegative integer.');
   }
   candidate = errors.length ? null : { settings, values };
   updateStart();
@@ -401,6 +405,7 @@ function updateStart() {
   start.disabled = mcsBusy || !candidate || dialog.open ||
     (exec.checked && (!mcsAcquisitionAvailable() || !fields.path.value || !fields.filename.value || !memoWarning.hidden));
   stop.disabled = mcsBusy || dialog.open || !mcsAcquisitionAvailable();
+  readState.disabled = stop.disabled || readingState;
   start.textContent = exec.checked ? 'Start MCS Acquisition' : 'Start Acquisition';
   if (exec.checked) start.removeAttribute('aria-haspopup');
   else start.setAttribute('aria-haspopup', 'dialog');
@@ -435,6 +440,66 @@ enableSaving(tag0Role, value => value, undefined, true);
 dialog.addEventListener('close', updateStart);
 updateExecMode();
 
+readState.addEventListener('click', async () => {
+  const modal = document.getElementById('mcsStateDialog');
+  const note = document.getElementById('mcsStateStatus');
+  const values = document.getElementById('mcsStateValues');
+  function section(title, rows, error) {
+    const heading = document.createElement('h3');
+    heading.textContent = title;
+    values.append(heading);
+    if (error) {
+      const warning = document.createElement('p');
+      warning.textContent = error;
+      values.append(warning);
+      return;
+    }
+    const list = document.createElement('dl');
+    for (const [label, value] of rows) {
+      const term = document.createElement('dt');
+      const detail = document.createElement('dd');
+      term.textContent = label;
+      detail.textContent = value ?? '—';
+      list.append(term, detail);
+    }
+    values.append(list);
+  }
+  readingState = true;
+  updateStart();
+  values.replaceChildren();
+  note.textContent = 'Reading status and settings…';
+  modal.showModal();
+  try {
+    const state = await requestMcsState();
+    const {status:s, settings:a, files:f} = state;
+    note.textContent = state.ip + ':' + state.port + ' · ' + new Date(state.readAt).toLocaleString();
+    const labels = {0:'Stopped', 1:'Running', 3:'Halting'};
+    section('Acquisition status', s && [
+      ['State (started)', (labels[s.started] ?? 'Unknown') + ' (' + s.started + ')'],
+      ['Runtime (s)', s.runtimeSeconds], ['Start events', s.startEvents], ['Sweeps', s.sweeps],
+      ['Total counts', s.totalCounts], ['ROI counts', s.roiCounts], ['ROI rate (counts/s)', s.roiRate],
+      ['Maximum bin count', s.maxValue],
+    ], state.statusError);
+    const us = ns => ns == null ? '—' : Number((ns / 1000).toPrecision(14));
+    section('Timing and histogram', a && [
+      ['Raw fstchan', a.fstchan], ['Bitshift', a.shift], ['Bin width (ns)', a.binWidthNs],
+      ['Acquisition delay (µs)', us(a.acquisitionDelayNs)],
+      ['Display length', a.displayLength], ['X bins', a.xBins], ['Bins per TAG', a.binsPerTag],
+      ['Spectrum bins', a.numberOfBins], ['Sweep preset', a.sweepPreset],
+      ['Sweep preset enabled', a.presetFlags & 4 ? 'Yes' : 'No'], ['Preset flags (prena)', a.presetFlags],
+    ], state.settingsError);
+    if (a) section('File settings', f && [
+      ['Filename', f.filename || '—'], ['Save flags (savedata)', f.saveFlags],
+      ['Save mode', f.saveFlags & 7], ['Auto-increment', f.autoIncrement],
+    ], state.fileError);
+  } catch (error) {
+    note.textContent = error.message;
+  } finally {
+    readingState = false;
+    updateStart();
+  }
+});
+
 stop.addEventListener('click', async () => {
   if (stop.disabled) return;
   setMcsBusy(true);
@@ -467,21 +532,26 @@ start.addEventListener('click', async () => {
   if (exec.checked) {
     setMcsBusy(true);
     runStatus.textContent = 'Preparing MCS settings and applying FPGA timing…';
+    runChanged = true;
+    let result;
     try {
       const setup = { ...mcsAcquisitionSetup(settings, values), run: settings.run };
-      const { listPath, nextRun, runSaveError } = await requestMcsAcquisition(setup, settings, tags);
-      if (nextRun !== undefined && fields.path.value === settings.path &&
-          acquisitionNumber(fields.run.value) === settings.run) {
-        fields.run.value = String(nextRun);
-        if (!runSaveError) savedValues.set(fields.run, nextRun);
-        fields.run.classList.toggle('pending-write', Boolean(runSaveError));
-        update();
-      }
-      runStatus.textContent = 'MCS acquisition started. Expected list file: ' + listPath +
-        (runSaveError ? '\n' + runSaveError : '');
+      result = await requestMcsAcquisition(setup, settings, tags);
+      runStatus.textContent = 'MCS acquisition started. Expected list file: ' + result.listPath;
     } catch (error) {
+      result = error.diagnostic ?? {};
       runStatus.textContent = error.message;
     } finally {
+      const nextRun = result.nextRun ?? settings.run + 1;
+      const saved = result.nextRun !== undefined && !result.runSaveError;
+      if (Number.isSafeInteger(nextRun) && fields.path.value === settings.path &&
+          acquisitionNumber(fields.run.value) === settings.run) {
+        fields.run.value = String(nextRun);
+        if (saved) savedValues.set(fields.run, nextRun);
+        fields.run.classList.toggle('pending-write', !saved);
+        update();
+        if (!saved) runStatus.textContent += '\n' + (result.runSaveError ?? 'Next Run# is local. Press Enter in Run# to save it.');
+      }
       setMcsBusy(false);
     }
     return;
@@ -638,6 +708,7 @@ window.addEventListener('mrtof-control-update', ({detail:{key,value}}) => {
   if (name === 'run' && value.folder !== serverFolder) return;
   const field = name === 'tag0Role' ? tag0Role : fields[name];
   if (!field || !savedValues.has(field)) return;
+  if (field === fields.run) runChanged = true;
   const edited = field.classList.contains('pending-write');
   savedValues.set(field, value.value);
   if (!edited) {
@@ -721,6 +792,23 @@ fields.nickname.addEventListener('blur', () => {
   update();
 });
 update();
+async function initializeRun() {
+  if (!mcsAcquisitionAvailable()) return;
+  let state;
+  try {
+    state = await requestMcsState();
+  } catch {
+    return; // Keep the saved default when MCS is unavailable.
+  }
+  const number = runFromMcsFilename(state.files?.filename);
+  if (runChanged || number === undefined) return;
+  fields.run.value = String(number);
+  savedValues.set(fields.run, number);
+  update();
+}
+fields.run.addEventListener('input', () => { runChanged = true; }, {once: true});
+initializeRun();
+
 fetch('/nubase_4.mas20.txt')
   .then(response => {
     if (!response.ok) throw new Error('Table request failed (' + response.status + ').');

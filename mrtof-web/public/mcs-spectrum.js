@@ -1,3 +1,4 @@
+import {mcsDelayStepNs} from './acquisition-numbers.js';
 import {createMcsFitUI,roiShape,fitTrace,formatMeasurement as rateHoverValue} from './mcs-fit-ui.js';
 import {calibratedNoLapTime,defaultAcquisitionNuclide,defaultAnalyteLaps,defaultRelativePosition,defaultTofOffsetUs,lookupIon,parseNubase,predictIonTof,tagIonRoles} from './acquisition.js';
 export {rateHoverValue};
@@ -56,6 +57,22 @@ export function spectrumTrace({channel, counts, firstBinTimeNs, binWidthNs}) {
   line: {color: '#245b9c', width: 1, shape: 'hv'},
   hovertemplate: '%{x:.6f} µs<br>%{y:,d} counts<extra></extra>',
  };
+}
+
+export function spectrumCountRange(trace, range, scale) {
+ // A one-count peak keeps empty and all-zero views valid on both scales.
+ let peak = 1;
+ if (trace) {
+  const {x,y} = trace;
+  for (let i = 0; i < y.length; i++) {
+   if (range && x[i] > range[1]) break;
+   // The horizontal step extends to the next bin, even across the left edge.
+   if (range && x[i] < range[0] && !(x[i+1] > range[0])) continue;
+   if (Number.isFinite(y[i])) peak = Math.max(peak,y[i]);
+  }
+ }
+ const top = 1.2 * peak;
+ return scale === 'log' ? [Math.log10(0.8),Math.log10(top)] : [0,top];
 }
 
 const leftMetrics={
@@ -175,6 +192,21 @@ function detachPlot(plot,path,name,title) {
  };
 }
 
+function enableZoomCancel(plot) {
+ const doc=plot.ownerDocument;
+ doc?.addEventListener('keydown',event=>{
+  if(event.key!=='Escape'||!plot._dragging||!plot.querySelector('.zoombox'))return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  // Plotly Basic skips committing a drag when _dragging is cleared before
+  // mouseup. Let its own mouseup handler release the document listeners.
+  plot._dragging=false;
+  plot._mouseDownTime=0;
+  doc.dispatchEvent(new MouseEvent('mouseup'));
+  for(const overlay of plot.querySelectorAll('.zoombox,.zoombox-corners,.js-zoombox-backdrop,.js-zoombox-menu'))overlay.remove();
+ },true);
+}
+
 export function initializeMcsPlot({plot, status, selector, readButton, acquisitionStatus, acquisitionTime, ratePlot, rateStatus, latestRateRead, rateMenu, clearHistoryButton, fitControls, ionForm, ionMarkerMenu, detachedSpectrum=false, detachedRate=false, plotly, fetcher = fetch, schedule = setInterval}) {
  let reading = false, pending = false, controlsPending = 0, controlQueue = Promise.resolve();
  let token, appliedVersion, plottedKey, rateKey, drawingSpectrum = false, relayoutBound = false;
@@ -290,7 +322,7 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   // happens to arrive while Plotly.react is still resolving.
   if(drawingSpectrum&&sameRange(next,renderingRange))return;
   rememberRange(next);
-  if(currentState&&(deferredSpectrum||predictions.size))void drawSpectrum(currentState).catch(reportError);
+  if(currentState)void drawSpectrum(currentState).catch(reportError);
  };
  function syncViewport(state) {
   const source=spectrumSource(state),range=detachedSpectrum?null:state.range??null;
@@ -349,17 +381,15 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   const scale=spectrumScale;
   const key = JSON.stringify([source,range,scale,spectrum?.readAt,fitUI?.revision,markers,[...offsets.values()]]);
   if (key === plottedKey&&!serverViewportPending) return;
-  // Keep the vertical-axis UI state across data reads and horizontal zooms.
-  // Only a different source/geometry invalidates the entire plot revision.
-  const revision = source;
+  const histogram = spectrum && spectrumTrace(spectrum);
   drawingSpectrum = true;renderingRange=range;
   try {
-   await plotly.react(plot,spectrum?[spectrumTrace(spectrum),...(fitUI?.result?[fitTrace(fitUI.result)]:[])]:[],{
-    autosize:true,uirevision:revision,dragmode:'zoom',showlegend:false,
+   await plotly.react(plot,histogram?[histogram,...(fitUI?.result?[fitTrace(fitUI.result)]:[])]:[],{
+    autosize:true,uirevision:source,dragmode:'zoom',showlegend:false,
     margin,plot_bgcolor:'#fff',paper_bgcolor:'#fff',
     xaxis:{title:{text:'Time of flight (µs)'},exponentformat:'none',uirevision:JSON.stringify([source,range]),...(range?{range,autorange:false}:{autorange:true})},
     yaxis:{title:{text:Number.isFinite(spectrum?.binWidthNs)?'Counts / '+spectrum.binWidthNs+' ns':'Counts'},
-     type:scale,uirevision:JSON.stringify([source,scale]),rangemode:scale==='linear'?'tozero':'normal',autorange:true},
+     type:scale,fixedrange:true,autorange:false,range:spectrumCountRange(histogram,range,scale)},
     shapes:[
      ...(fitUI?.roi?[roiShape(fitUI.roi)]:[]),
      ...markers.map(marker=>({type:'line',xref:'x',yref:'paper',x0:marker.tof,x1:marker.tof,y0:0,y1:1,
@@ -374,6 +404,7 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
    fitUI?.layoutPanel();
   } finally { drawingSpectrum = false;renderingRange=undefined; }
   if (!relayoutBound && typeof plot.on === 'function') {
+   enableZoomCancel(plot);
    plot.on('plotly_relayout',rangeChanged);
    if(fitUI)plot.on('plotly_afterplot',fitUI.layoutPanel);
    relayoutBound = true;
@@ -490,7 +521,7 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   status.title=[
    ...(Number.isFinite(spectrum.runtimeMs)?[`MCS acquisition runtime: ${(spectrum.runtimeMs/1000).toFixed(3)} s`]:[]),
    ...(spectrum.runtimeError?['MCS runtime check unavailable: '+spectrum.runtimeError]:[]),
-   ...(Number.isFinite(spectrum.fstchan)?[`Raw MCS fstchan: ${spectrum.fstchan}; acquisition delay = 4 × fstchan × bin width`]:[]),
+   ...(Number.isFinite(spectrum.fstchan)?[`Raw MCS fstchan: ${spectrum.fstchan}; acquisition delay = fstchan × ${mcsDelayStepNs} ns`]:[]),
    ...failed.map(segment=>`Bins ${segment.firstBin}–${segment.lastBinExclusive-1}: ${segment.error}`),
   ].join('\n');
  }

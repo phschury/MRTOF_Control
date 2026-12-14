@@ -81,42 +81,69 @@
       <tbody>
         <tr>
           <th scope="row">FPGA</th>
-          <td><input id="ip" aria-label="FPGA IP" spellcheck="false" placeholder="192.168.1.10"></td>
+          <td><span class="device-ip"><input id="ip" aria-label="FPGA IP" spellcheck="false" placeholder="192.168.1.10"></span></td>
           <td><input id="port" aria-label="FPGA port" inputmode="numeric" value="4001"></td>
           <td><select id="fpgaVersion" aria-label="FPGA version"><option value="Wada">Wada</option><option value="Pico" disabled>Pico</option></select></td>
         </tr>
         <tr>
           <th scope="row">MRTOF HV</th>
-          <td><input id="mrtofHvIP" aria-label="MRTOF HV IP" spellcheck="false"></td>
+          <td><span class="device-ip"><input id="mrtofHvIP" aria-label="MRTOF HV IP" spellcheck="false"></span></td>
           <td><input id="mrtofHvPort" aria-label="MRTOF HV TCP port" inputmode="numeric" placeholder="5001"></td>
           <td><select id="mrtofHvVersion" aria-label="MRTOF HV version"><option value="Schury V1">Schury V1</option><option value="Schury V2" disabled>Schury V2</option><option value="Iseg" disabled>Iseg</option></select></td>
         </tr>
         <tr>
           <th scope="row">16-ch DAC</th>
-          <td><input id="dacIP" aria-label="16-ch DAC IP" spellcheck="false"></td>
+          <td><span class="device-ip"><input id="dacIP" aria-label="16-ch DAC IP" spellcheck="false"></span></td>
           <td><input id="dacPort" aria-label="16-ch DAC port" inputmode="numeric" placeholder="5001"></td>
           <td><select id="dacVersion" aria-label="16-ch DAC version"><option value="" disabled selected>—</option><option value="100V">100V</option><option value="140V">140V</option><option value="200V">200V</option><option value="350V">350V</option></select></td>
         </tr>
         <tr>
           <th scope="row">Steerer</th>
-          <td><input id="steererIP" aria-label="Steerer IP" spellcheck="false"></td>
+          <td><span class="device-ip"><input id="steererIP" aria-label="Steerer IP" spellcheck="false"></span></td>
           <td><input id="steererPort" aria-label="Steerer port" inputmode="numeric"></td>
           <td><select id="steererVersion" aria-label="Steerer version"><option value="" disabled selected>—</option><option value="100V">100V</option><option value="140V">140V</option><option value="200V">200V</option><option value="350V">350V</option></select></td>
         </tr>
         <tr>
           <th scope="row">MCS</th>
-          <td><input id="mcsIP" aria-label="MCS IP" spellcheck="false"></td>
+          <td><span class="device-ip"><input id="mcsIP" aria-label="MCS IP" spellcheck="false"></span></td>
           <td><input id="mcsPort" aria-label="MCS port" inputmode="numeric" placeholder="6342"></td>
           <td><select id="mcsVersion" aria-label="MCS version"><option value="MCS6">MCS6</option><option value="MCS8" disabled>MCS8</option></select></td>
         </tr>
         <tr>
           <th scope="row">Temperature Monitor</th>
-          <td><input id="temperatureMonitorIP" aria-label="Temperature Monitor IP" spellcheck="false"></td>
+          <td><span class="device-ip"><input id="temperatureMonitorIP" aria-label="Temperature Monitor IP" spellcheck="false"></span></td>
           <td><input id="temperatureMonitorPort" aria-label="Temperature Monitor port" inputmode="numeric"></td>
           <td><select id="temperatureMonitorVersion" aria-label="Temperature Monitor version" disabled><option value="">—</option></select></td>
         </tr>
       </tbody>
     </table>
+    <h3 id="function-generators-heading">Function Generators</h3>
+    <table class="device-fields function-generators" aria-labelledby="function-generators-heading">
+      <thead>
+        <tr><th scope="col">Trap</th><th scope="col">IP Address</th><th scope="col">AFG Model</th><th scope="col">Max Set Value (Vpp)</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">Reference Linear Trap</th>
+          <td><span class="device-ip"><input id="referenceAfgIP" aria-label="Reference Linear Trap function generator IP" spellcheck="false"></span></td>
+          <td><select id="referenceAfgModel" aria-label="Reference Linear Trap AFG model"><option value="">—</option><option value="GW Instek AFG-30xx">GW Instek AFG-30xx</option></select></td>
+          <td><input id="referenceAfgMaxVpp" aria-label="Reference AFG max set value (Vpp)" type="number" min="0" step="any" placeholder="Disabled"></td>
+        </tr>
+        <tr>
+          <th scope="row">Flat Trap</th>
+          <td><span class="device-ip"><input id="flatAfgIP" aria-label="Flat Trap function generator IP" spellcheck="false"></span></td>
+          <td><select id="flatAfgModel" aria-label="Flat Trap AFG model"><option value="">—</option><option value="GW Instek AFG-30xx">GW Instek AFG-30xx</option></select></td>
+          <td><input id="flatAfgMaxVpp" aria-label="Flat AFG max set value (Vpp)" type="number" min="0" step="any" placeholder="Disabled"></td>
+        </tr>
+        <tr>
+          <th scope="row">Analyte Linear Trap</th>
+          <td><span class="device-ip"><input id="analyteAfgIP" aria-label="Analyte Linear Trap function generator IP" spellcheck="false"></span></td>
+          <td><select id="analyteAfgModel" aria-label="Analyte Linear Trap AFG model"><option value="">—</option><option value="GW Instek AFG-30xx">GW Instek AFG-30xx</option></select></td>
+          <td><input id="analyteAfgMaxVpp" aria-label="Analyte AFG max set value (Vpp)" type="number" min="0" step="any" placeholder="Disabled"></td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="note">A blank maximum disables V<sub>AFG</sub> entry. Limits apply to local entries only. AFG communication is read-only.</p>
     <p><button type="submit" disabled>Save Device Preferences</button></p>
     <p id="preferencesStatus" role="status">Settings are saved on the server.</p>
   </form>
@@ -175,13 +202,38 @@
       </div>
     </div>
     <div class="trap-actions">
+      <button id="afgRead" type="button">Read AFGs</button>
       <button id="trapRead" type="button" title="Read mapped voltage channels from the 16-ch DAC configured in Preferences">Read</button>
       <button id="trapLoadPreset" type="button" aria-haspopup="dialog" title="Manage and load saved voltage presets">Load</button>
       <button id="trapSavePreset" type="button" aria-haspopup="dialog" title="Save current trap voltages as a named preset">Save</button>
     </div>
   </div>
+  <div id="afgReadback" role="status"></div>
+  <div id="afgErrors" role="alert"></div>
   <div class="trap-diagram-scroll">
     <div class="trap-diagram">
+      <div class="trap-rf-controls">
+        <div role="group" aria-label="Analyte Trap RF">
+          <label for="analyte-frequency">Frequency</label>
+          <span class="trap-frequency"><input id="analyte-frequency" type="number" step="any"><label for="analyte-frequency">MHz</label></span>
+          <label for="analyte-v-afg">V<sub>AFG</sub></label>
+          <input id="analyte-v-afg" type="number" step="any" disabled>
+        </div>
+        <div role="group" aria-label="Flat Trap RF">
+          <label for="flat-frequency">Frequency</label>
+          <span class="trap-frequency"><input id="flat-frequency" type="number" step="any"><label for="flat-frequency">MHz</label></span>
+          <label for="flat-v-afg">V<sub>AFG</sub></label>
+          <input id="flat-v-afg" type="number" step="any" disabled>
+          <label for="flat-phase">Phase</label>
+          <input id="flat-phase" type="number" step="any">
+        </div>
+        <div role="group" aria-label="Reference Trap RF">
+          <label for="reference-frequency">Frequency</label>
+          <span class="trap-frequency"><input id="reference-frequency" type="number" step="any"><label for="reference-frequency">MHz</label></span>
+          <label for="reference-v-afg">V<sub>AFG</sub></label>
+          <input id="reference-v-afg" type="number" step="any" disabled>
+        </div>
+      </div>
       <div class="trap-assembly-layout">
         <img class="trap-assembly" src="/trap-assembly.png" width="2172" height="724" alt="Left and right linear traps with RF+DC electrodes, and a central flat trap with RF electrodes and seven numbered DC segments.">
         <div class="trap-labels">
@@ -354,10 +406,12 @@
   <dialog id="trapSaveDialog" class="trap-preset-dialog" aria-labelledby="trapSaveTitle">
     <h2 id="trapSaveTitle">Save Trap Voltage Preset</h2>
     <form id="trapSaveForm" method="dialog">
-      <label for="trapPresetName">Name <small>(40 characters maximum)</small></label>
+      <label for="trapPresetName">Name <small id="trapPresetNameCount">0 / 40</small></label>
       <input type="text" id="trapPresetName" name="name" maxlength="40" required autofocus>
-      <label for="trapPresetDescription">Description <small>(256 characters maximum)</small></label>
+      <label for="trapPresetDescription">Description <small id="trapPresetDescriptionCount">0 / 256</small></label>
       <textarea id="trapPresetDescription" name="description" maxlength="256" rows="4"></textarea>
+      <label for="trapSaveNames">Saved names</label>
+      <select id="trapSaveNames" class="preset-save-names" size="5"></select>
       <p id="trapSaveStatus" class="trap-dialog-status" role="status"></p>
       <div class="trap-actions trap-dialog-actions">
         <button id="trapSaveConfirm" type="submit">Save</button>
@@ -417,10 +471,12 @@
   <dialog id="hvSaveDialog" class="trap-preset-dialog" aria-labelledby="hvSaveTitle">
     <h2 id="hvSaveTitle">Save MRTOF Voltage Preset</h2>
     <form id="hvSaveForm" method="dialog">
-      <label for="hvPresetName">Name <small>(40 characters maximum)</small></label>
+      <label for="hvPresetName">Name <small id="hvPresetNameCount">0 / 40</small></label>
       <input type="text" id="hvPresetName" name="name" maxlength="40" required autofocus>
-      <label for="hvPresetDescription">Description <small>(256 characters maximum)</small></label>
+      <label for="hvPresetDescription">Description <small id="hvPresetDescriptionCount">0 / 256</small></label>
       <textarea id="hvPresetDescription" name="description" maxlength="256" rows="4"></textarea>
+      <label for="hvSaveNames">Saved names</label>
+      <select id="hvSaveNames" class="preset-save-names" size="5"></select>
       <p id="hvSaveStatus" class="trap-dialog-status" role="status"></p>
       <div class="trap-actions trap-dialog-actions">
         <button id="hvSaveConfirm" type="submit">Save</button>
@@ -515,7 +571,10 @@
       </section>
     </div>
     <div class="daq-actions">
-      <button id="stopAcquisition" type="button" disabled>Stop Acquisition</button>
+      <div class="daq-state-buttons">
+        <button id="stopAcquisition" type="button" disabled>Stop Acquisition</button>
+        <button id="readMcsState" type="button" aria-haspopup="dialog" disabled>Read MCS State</button>
+      </div>
       <div class="daq-exec">
         <strong id="acquisitionExecStatus" aria-live="polite">Exec Off</strong>
         <label class="daq-exec-switch">
@@ -528,6 +587,14 @@
     </div>
     <small id="acquisitionRunStatus" role="status" hidden></small>
   </div>
+  <dialog id="mcsStateDialog" aria-labelledby="mcsStateTitle">
+    <header class="acquisition-timing-header">
+      <h2 id="mcsStateTitle">MCS State</h2>
+      <form method="dialog"><button type="submit">Close</button></form>
+    </header>
+    <p id="mcsStateStatus" role="status"></p>
+    <div id="mcsStateValues"></div>
+  </dialog>
   <dialog id="acquisitionDiagnosticsDialog" aria-labelledby="acquisitionDiagnosticsTitle">
     <header class="acquisition-timing-header">
       <h2 id="acquisitionDiagnosticsTitle">Diagnostics</h2>

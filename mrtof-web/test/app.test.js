@@ -140,6 +140,10 @@ test('Trap Voltages tab serves its trap assembly illustration',async()=>{
  assert.match(trapSection[1],/<div class="analyte-trap-voltage-labels"[^>]*>\s*<span>Shim<\/span>\s*<span>V3<\/span>\s*<span>V2<\/span>\s*<span>V1<\/span>/);
  assert.match(trapSection[1],/<div class="reference-trap-voltage-labels"[^>]*>\s*<span>V1<\/span>\s*<span>V2<\/span>\s*<span>V3<\/span>\s*<span>Shim<\/span>/);
  assert.match(trapSection[1],/<div class="analyte-trap-phase-labels"[^>]*>\s*<span>Acc\. A<\/span>\s*<span>Acc\. R<\/span>\s*<span>Cool<\/span>\s*<span>Xfer<\/span>\s*<span>Thru<\/span>/);
+ const rfControls=trapSection[1].split('<div class="trap-assembly-layout">')[0];
+ assert.deepEqual([...rfControls.matchAll(/<input id="([^"]+)" type="number" step="any"(?: disabled)?>/g)].map(match=>match[1]),[
+  'analyte-frequency','analyte-v-afg','flat-frequency','flat-v-afg','flat-phase','reference-frequency','reference-v-afg',
+ ]);
  const grids=[...trapSection[1].matchAll(/<div class="trap-voltage-grid">([\s\S]*?)<\/div>/g)];
  assert.equal(grids.length,3);
  const spacer='<span class="trap-voltage-grid-spacer" aria-hidden="true"></span>';
@@ -233,11 +237,18 @@ test('Trap Voltages preset API persists, validates, loads and deletes only with 
   ({api}=await client(newApp()));
   assert.deepEqual((await api('/load',{id:idA})).body.preset,{id:idA,...first});
   assert.deepEqual((await api('/load',{id:idB})).body.preset,{id:idB,...second});
+  const replacement={...first,name:first.name.toUpperCase(),description:'Updated',voltages:second.voltages};
+  assert.equal((await api('',{...replacement,overwriteId:idB})).status,409);
+  assert.deepEqual((await api('/load',{id:idA})).body.preset,{id:idA,...first});
+  const overwritten=await api('',{...replacement,overwriteId:idA});
+  assert.equal(overwritten.body.preset.id,idA);
+  assert.deepEqual((await api('/load',{id:idA})).body.preset,{id:idA,...replacement});
   assert.equal((await api('/delete',{id:idA,confirm:false})).status,400);
   assert.equal((await api()).body.presets.length,2);
   const deleted=await api('/delete',{id:idA,confirm:true});
   assert.equal(deleted.status,200);
   assert.deepEqual(deleted.body.presets,[b.body.preset]);
+  assert.equal((await api('',{...replacement,overwriteId:idA})).status,409);
   assert.equal((await api('/load',{id:idA})).status,404);
   assert.equal((await api('/delete',{id:idA,confirm:true})).status,404);
   ({api}=await client(newApp()));
@@ -1578,6 +1589,9 @@ test('MRTOF presets persist all crate fields separately and load without writing
   assert.deepEqual((await api('GET','')).body.presets,[saved.body.preset]);
   assert.deepEqual((await request(server,'GET','/api/trap-presets',undefined,token)).body.presets,[]);
   assert.deepEqual((await api('POST','/load',{id})).body.preset,{id,...preset});
+  const updated={...preset,description:'Revised MRTOF preset'};
+  assert.equal((await api('POST','',{...updated,overwriteId:id})).body.preset.id,id);
+  assert.deepEqual((await api('POST','/load',{id})).body.preset,{id,...updated});
   assert.equal((await api('POST','/delete',{id,confirm:false})).status,400);
   assert.deepEqual((await api('POST','/delete',{id,confirm:true})).body.presets,[]);
  }finally{

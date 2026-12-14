@@ -326,7 +326,7 @@ async function trapRequest(path, body, onProgress) {
     return readTrapProgress(response, onProgress, path === 'trap-dac/read' ? 'Read' : 'Set All');
   }
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'Trap configuration request failed.');
+  if (!response.ok) throw Object.assign(new Error(result.error || 'Trap configuration request failed.'), {status: response.status});
   return result;
 }
 
@@ -347,12 +347,55 @@ export function initializeVoltagePresets(panel, {
   const saveStatus = $('SaveStatus');
   const saveConfirm = $('SaveConfirm');
   const saveCancel = $('SaveCancel');
+  const names = $('SaveNames');
   let saving = false;
+  let saveGeneration = 0;
+
+  function count(input, output) {
+    output.textContent = input.value.length + ' / ' + input.maxLength;
+    output.classList.toggle('near-limit', input.value.length >= input.maxLength * 0.9);
+  }
+  function updateName() {
+    count(nameInput, $('PresetNameCount'));
+    const key = nameInput.value.trim().toLowerCase();
+    names.selectedIndex = [...names.options].findIndex(option => option.value && option.textContent.toLowerCase() === key);
+    saveConfirm.textContent = names.value ? 'Overwrite…' : 'Save';
+  }
+  nameInput.addEventListener('input', updateName);
+  descriptionInput.addEventListener('input', () => count(descriptionInput, $('PresetDescriptionCount')));
+  names.addEventListener('change', () => {
+    if (!names.value) return;
+    nameInput.value = names.selectedOptions[0].textContent;
+    updateName();
+  });
+  async function refreshSaveNames() {
+    const generation = ++saveGeneration;
+    names.disabled = saveConfirm.disabled = true;
+    try {
+      const {presets} = await presetRequest('');
+      if (generation !== saveGeneration || !saveDialog.open) return;
+      names.replaceChildren(...presets.map(entry => new Option(entry.name, entry.id)));
+      if (!presets.length) names.add(new Option('No saved presets yet', ''));
+      names.disabled = !presets.length;
+    } catch {
+      if (generation !== saveGeneration || !saveDialog.open) return;
+      names.replaceChildren(new Option('Could not retrieve saved names', ''));
+    } finally {
+      if (generation === saveGeneration && saveDialog.open) {
+        updateName();
+        saveConfirm.disabled = saving;
+      }
+    }
+  }
 
   $('SavePreset').addEventListener('click', () => {
     saveForm.reset();
     saveStatus.textContent = '';
+    names.replaceChildren(new Option('Loading saved names…', ''));
+    count(descriptionInput, $('PresetDescriptionCount'));
+    updateName();
     saveDialog.showModal();
+    void refreshSaveNames();
     nameInput.focus();
   });
   saveCancel.addEventListener('click', () => saveDialog.close());
@@ -361,7 +404,7 @@ export function initializeVoltagePresets(panel, {
   });
   saveForm.addEventListener('submit', async event => {
     event.preventDefault();
-    if (saving) return;
+    if (saving || saveConfirm.disabled) return;
     try {
       const voltages = Object.fromEntries([...fields].map(([id, input]) => {
         const value = parseTrapVoltageText(input.value);
@@ -369,7 +412,13 @@ export function initializeVoltagePresets(panel, {
         return [id, value];
       }));
       const preset = validateTrapPreset({name: nameInput.value, description: descriptionInput.value, voltages}, {fieldIds});
+      updateName();
+      if (names.value) {
+        if (!window.confirm('Overwrite “' + names.selectedOptions[0].textContent + '” with the current voltages and description?')) return;
+        preset.overwriteId = names.value;
+      }
       saving = true;
+      names.disabled = true;
       saveConfirm.disabled = saveCancel.disabled = true;
       nameInput.disabled = descriptionInput.disabled = true;
       saveStatus.textContent = 'Saving preset…';
@@ -378,8 +427,10 @@ export function initializeVoltagePresets(panel, {
       saveDialog.close();
     } catch (error) {
       saveStatus.textContent = 'Could not save preset: ' + error.message;
+      if (error.status === 409) await refreshSaveNames();
     } finally {
       saving = false;
+      names.disabled = !names.options[0]?.value;
       saveConfirm.disabled = saveCancel.disabled = false;
       nameInput.disabled = descriptionInput.disabled = false;
     }
@@ -448,7 +499,9 @@ export function initializeVoltagePresets(panel, {
   }
   $('LoadPreset').addEventListener('click', () => void refreshPresets(true));
   panel.ownerDocument?.defaultView?.addEventListener('mrtof-control-update', ({detail:{key}}) => {
-    if (key === '/api/' + route) void refreshPresets();
+    if (key !== '/api/' + route) return;
+    void refreshPresets();
+    if (saveDialog.open && !saving) void refreshSaveNames();
   });
 
   loadConfirm.addEventListener('click', async () => {

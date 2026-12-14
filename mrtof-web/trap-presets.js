@@ -65,9 +65,16 @@ export function createTrapPresetStore(file, {validate = validateTrapPreset, labe
     save: input => transaction(async () => {
       const preset = validate(input);
       const presets = await readCollection();
-      if (presets.some(entry => nameKey(entry.name) === nameKey(preset.name))) {
-        throw failure('A preset with that name already exists. Choose a different name.', 409);
+      const existing = presets.find(entry => nameKey(entry.name) === nameKey(preset.name));
+      if (input.overwriteId !== undefined) {
+        if (!existing || existing.id !== input.overwriteId) {
+          throw failure('The saved preset has changed or been removed. Check the name and try again.', 409);
+        }
+        Object.assign(existing, preset);
+        await writeCollection(presets);
+        return summary(existing);
       }
+      if (existing) throw failure('That name is already in use. Save again to confirm replacement.', 409);
       const entry = {id: randomUUID(), ...preset};
       await writeCollection([...presets, entry]);
       return summary(entry);

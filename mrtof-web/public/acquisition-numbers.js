@@ -6,6 +6,13 @@ export function acquisitionNumber(value) {
   return Number(value);
 }
 
+export function runFromMcsFilename(filename) {
+  const match = /_(\d+)(?:\.(?:mpa|lst))?$/i.exec(filename);
+  if (!match) return undefined;
+  const run = Number(match[1]);
+  return run <= 999 ? run : undefined;
+}
+
 export const relativePositionLimits = { min: 0.2, max: 0.8 };
 export const mcsBinWidths = Array.from({ length: 11 }, (_, exponent) => 2 ** exponent / 10);
 export const mcsDelayStepNs = 6.4;
@@ -23,7 +30,7 @@ export const acquisitionNumberRules = {
   sweeps: { integer: true, min: 1 },
   histogramWidth: { integer: true, min: 1, max: 1000000 },
   binWidth: { allowed: mcsBinWidths },
-  run: { integer: true, min: 1 },
+  run: { integer: true, min: 0 },
   t0: {},
   blind: { min: 0 },
 };

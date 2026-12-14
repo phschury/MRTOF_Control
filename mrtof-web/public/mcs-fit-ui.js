@@ -214,6 +214,9 @@ export function createMcsFitUI({plot,menu,clearButton,clearFitButton,fitButton,p
   plot.setPointerCapture(event.pointerId);
  },true);
  plot.addEventListener('mousedown',event=>{if(drag)stop(event);},true);
+ // Pointer capture does not capture wheel events. Plotly would zoom and
+ // change the pixel-to-TOF mapping while the ROI is being drawn.
+ plot.addEventListener('wheel',event=>{if(drag)stop(event);},{capture:true,passive:false});
  plot.addEventListener('pointermove',event=>{
   if(!drag||event.pointerId!==drag.pointerId)return;
   stop(event);
