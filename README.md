@@ -16,21 +16,16 @@ On Linux and macOS, saving the preference also records the filesystem source, ty
 
 ### Enable Connect NAS in Preferences
 
-On the Pi, install the helper as a root-owned executable outside the checkout. This is a one-time administrator step. Use the actual Linux account running Node in place of `mrtof`.
+On the Pi, use the Linux account running Node in place of `mrtof`. From the project root (or the extracted helper bundle), run the following commands.
 
 ```sh
 sudo apt install cifs-utils
-sudo install -o root -g root -m 0755 ConnectNAS/connect_nas.py /usr/local/sbin/mrtof-connect-nas
-sudo visudo -f /etc/sudoers.d/mrtof-connect-nas
+sudo bash ConnectNAS/install.sh mrtof
 ```
 
-Add this exact command permission to the sudoers file:
+If Node runs under systemd, append the service name to the installer command, for example `sudo bash ConnectNAS/install.sh mrtof mrtof-web.service`. The installer checks the service user, writes a port 8082 drop-in and reloads systemd. Restart the service when acquisition is idle. The installer installs the root-owned helper and grants the named account passwordless sudo for `/usr/local/sbin/mrtof-connect-nas --web` only.
 
-```sudoers
-mrtof ALL=(root) NOPASSWD: /usr/local/sbin/mrtof-connect-nas --web
-```
-
-Set `MRTOF_NAS_ADMIN_PORT=8082` in the Node service environment and restart it. Node creates an additional listener on `127.0.0.1` for NAS setup. From your computer, forward that port over SSH:
+For manual startup, set `MRTOF_NAS_ADMIN_PORT=8082` in the Node environment before starting the app. Node creates an additional listener on `127.0.0.1` for NAS setup. From your computer, forward that port over SSH:
 
 ```sh
 ssh -N -L 8082:127.0.0.1:8082 your-pi-login@raspberrypi.local
