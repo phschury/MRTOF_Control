@@ -16,11 +16,11 @@ On Linux and macOS, saving the preference also records the filesystem source, ty
 
 ### Automatic Data Acquisition PNGs
 
-For a live run started in the browser, the browser captures the full Data Acquisition tab before Run# advances. Node holds that image in memory until the MCS reports stopped, including a confirmed manual stop or replacement by another run. The browser can close after Start succeeds. Keep Node running until the save finishes.
+For a live run started in the browser, the browser captures the full Data Acquisition tab before Run# advances. Node stops any active acquisition and confirms the MCS is idle. It then prepares the new run directory and writes the panel PNG before configuring and starting the MCS. The PNG records the requested setup even if the subsequent start fails.
 
 For example, if `H:\` corresponds to `/mnt/mrtof-data`, save **that root** as the mount point. Node maps `h:\data\261215\runs\1Rb87@10_1.lst` to `/mnt/mrtof-data/data/261215/runs/1Rb87@10_1.png`. It creates missing subfolders and preserves existing files. A UNC path is relative to its share root. The separate MPANT screenshot requested on halt uses the suffix `-mpant.png`.
 
-Node checks the saved SMB filesystem at Start and again at completion. A missing or unwritable NAS produces a warning in Data Acquisition and leaves the run enabled. Reconnect the same share before completion to allow the save. Manual plot exports still use the selected folder directly.
+Node verifies the saved SMB mount before creating directories or writing the file. If storage fails or takes longer than five seconds, Data Acquisition displays a warning and startup continues. There is no second PNG write at completion. Manual plot exports still use the selected folder directly.
 
 ### Enable Connect NAS in Preferences
 
@@ -53,11 +53,3 @@ sudo /usr/bin/python3 ConnectNAS/connect_nas.py //nas.example.org/data --node-us
 ```
 
 The helper prompts for the NAS username, password, and optional domain. It stores them in the root-only file `/etc/mrtof-nas.credentials`, creates the systemd mount and automount units, and attempts the initial mount. Subsequent boots activate the automount, and browsing the share in Preferences triggers it on demand. Node continues to run as its regular service user. If the initial mount fails, inspect the mount unit with `systemctl status "$(systemd-escape --path --suffix=mount /mnt/mrtof-data)"`. The helper preserves existing configurations, so edit the existing credentials or unit as an administrator before retrying the mount.
-
-## Local development materials
-
-- controller/: offline development copy based on the postdoc project. Hardware communication is unconditionally disabled.
-- references/: original starter archive, sequencer documentation, FPGA archive, spreadsheet, LabVIEW library and diagrams.
-- outputs/: review, next-step plan, legacy preview and packaged offline starter.
-
-Start with outputs/MRTOF-review.md and controller/OFFLINE_REVIEW.md. Keep all work offline; do not send commands to live hardware.

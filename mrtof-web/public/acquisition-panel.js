@@ -245,8 +245,8 @@ acquisitionEvents.addEventListener('control', event => {
   const change = JSON.parse(event.data);
   if (controlRevisions.get(change.key) === change.id) return;
   controlRevisions.set(change.key, change.id);
-  if (change.key.startsWith('panel-png:')) {
-    const note = document.getElementById(change.key === 'panel-png:result' ? 'panelPngResult' : 'panelPngStatus');
+  if (change.key === 'panel-png:status') {
+    const note = document.getElementById('panelPngStatus');
     note.hidden = !change.value.message;
     note.classList.toggle('daq-warning', change.value.warning);
     note.textContent = (change.value.warning ? 'Warning: ' : '') + change.value.message;
@@ -543,7 +543,7 @@ start.addEventListener('click', async () => {
       new Promise(resolve => setTimeout(() => resolve(null), 2500)),
     ]).then(png => png?.length < 11000000 ? png : null);
     setMcsBusy(true);
-    runStatus.textContent = 'Preparing MCS settings and applying FPGA timing…';
+    runStatus.textContent = 'Checking for a previous run and preparing the next acquisition…';
     runChanged = true;
     let result;
     try {

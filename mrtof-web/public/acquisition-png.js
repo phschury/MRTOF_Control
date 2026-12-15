@@ -19,7 +19,7 @@ export async function captureAcquisitionPanel(panel) {
    field.toggleAttribute('checked',original.checked);
   }
  });
- copy.querySelectorAll('dialog,#acquisitionRunStatus,#panelPngStatus,#panelPngResult').forEach(node=>node.remove());
+ copy.querySelectorAll('dialog,#acquisitionRunStatus,#panelPngStatus').forEach(node=>node.remove());
  const width=Math.ceil(Math.max(panel.scrollWidth+2,panel.getBoundingClientRect().width));
  const height=extraHeight+Math.ceil(Math.max(panel.scrollHeight+2,panel.getBoundingClientRect().height));
  if(!panel.offsetWidth||!panel.offsetHeight||width*height>16000000)throw Error('Unsupported panel size.');

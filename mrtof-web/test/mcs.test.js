@@ -118,16 +118,19 @@ test('MCS writes list-header comments and verifies active settings after startin
  ]){
   requests.length=0;
   activeFilename=readback;
-  await startMcsAcquisition(target,setup,{connect});
-  assert.deepEqual(requests.slice(0,6),[
+  await startMcsAcquisition(target,setup,{connect,afterStop:async()=>{
+   await new Promise(resolve=>setImmediate(resolve));
+   requests.push('panel saved');
+  }});
+  assert.deepEqual(requests.slice(0,7),[
    ':2:0',':T:0:',`:W:  ./screenshot.exe -wt "MPANT - MCS6A"  -o "${expected}"  `,
-   'halt',':2:0',':T:0:',
+   'halt',':2:0','panel saved',':T:0:',
   ]);
   assert.equal(requests.filter(cmd=>cmd==='start').length,1);
  }
  screenshotError=true;
  requests.length=0;
- await assert.rejects(startMcsAcquisition(target,setup,{connect}),/Could not save the active acquisition screenshot/);
+ await assert.rejects(startMcsAcquisition(target,setup,{connect,afterStop:()=>assert.fail('Stop failed')}),/Could not save the active acquisition screenshot/);
  assert.equal(requests.length,3);
  assert.ok(!requests.includes('halt'));
  requests.length=0;

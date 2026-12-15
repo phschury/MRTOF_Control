@@ -1,8 +1,8 @@
 import {afgConfiguration} from './public/afg-status.js';
 import {afgModel,afgTraps,allowedAmplitude,limitFields,readAfg,writeAfgPhase,validLimit} from './afg.js';
 import http from 'node:http';
-import {createPanelRecorder} from './acquisition-png.js';
-import {readAcquisitionStatus,MCS_PORT,prepareMcsAcquisition,readMcsState,readMcsSpectrum,startMcsAcquisition,stopMcsAcquisition} from './mcs.js';
+import {prepareRunPanel} from './acquisition-png.js';
+import {MCS_PORT,prepareMcsAcquisition,readMcsState,readMcsSpectrum,startMcsAcquisition,stopMcsAcquisition} from './mcs.js';
 import {createMcsMonitor} from './mcs-monitor.js';
 import {TEMPERATURE_MONITOR_PORT,readMrtofTemperature} from './temperature-monitor.js';
 import {prepareMcsFit,runMcsFit} from './mcs-fit.js';
@@ -234,8 +234,6 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
   lookupIon(timingReferenceMasses,ion,charge);
  }
  const acquisitionClients=new Set();
- const panels=createPanelRecorder({readStatus:readAcquisitionStatus,
-  notify:(message,warning=false,kind='status')=>publishControl('panel-png:'+kind,{message,warning})});
  const controlClients=new Set(),controlUpdates=new Map();
  function sendControlUpdate(response,update){
   response.write('event: control\ndata: '+JSON.stringify(update)+'\n\n');
@@ -500,9 +498,12 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
      if(starting){
       const acquisitionRunFolder=currentAcquisitionFolder();
       try{
-       const panel=panels.prepare(settings,setup.listPath,b.panelPng);
-       await mcsStarter(target,setup,{beforeStart});
-       panels.start(panel,target);
+       const afterStop=async()=>{
+        publishControl('panel-png:status',{message:'Preparing the run folder and saving the panel PNG…'});
+        const outcome=await prepareRunPanel(settings,setup.listPath,b.panelPng);
+        publishControl('panel-png:status',outcome);
+       };
+       await mcsStarter(target,setup,{afterStop,beforeStart});
        result={listPath:setup.listPath};
       }catch(error){
        result={error:error.message};
@@ -520,7 +521,6 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
       if('error' in result)return reply(502,result);
      }else {
       result=await mcsStopper(target,b?.fallback);
-      panels.finish(target);
      }
      mcsMonitor.refreshAfterAcquisitionChange();
      publish('mcs',randomUUID());
@@ -973,7 +973,6 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
   });
   server.on('close',()=>clearInterval(afgTimer));
  }
- server.on('close',panels.cancel);
  if(live&&logMcs){
   server.on('listening',mcsMonitor.start);
   server.on('close',mcsMonitor.stop);

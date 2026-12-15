@@ -144,9 +144,10 @@ export function stopMcsAcquisition(target, fallback, {connect = net.createConnec
  return stopIfRunning(() => mcsOutputPath(fallback ?? {}));
 }
 
-export async function startMcsAcquisition(target, setup, {connect = net.createConnection, beforeStart} = {}) {
+export async function startMcsAcquisition(target, setup, {connect = net.createConnection, afterStop, beforeStart} = {}) {
  const {readSettings, isRunning, command, waitForRunning, stopIfRunning} = mcsControl(target, connect);
  await stopIfRunning(() => setup.listPath);
+ await afterStop?.();
  const previous = await readSettings();
  if (previous.length < 476) throw Error('MCS settings reply lacks the data-file settings.');
  const presets = (previous.readUInt32LE(84) | 4) >>> 0;
@@ -255,7 +256,7 @@ export function decodeMcsAcquisitionStatus(payload) {
  return {runtimeMs,running:started !== 0};
 }
 
-export async function readAcquisitionStatus(target, connect = net.createConnection) {
+async function readAcquisitionStatus(target, connect) {
  return decodeMcsAcquisitionStatus(await readBlock(target, ':2:0', 56, connect));
 }
 

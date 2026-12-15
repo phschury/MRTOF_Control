@@ -20,11 +20,12 @@ async function smbDirectory(path,mount){
  catch(error){throw Error('NAS is not mounted or writable. '+error.message);}
 }
 
-export async function savePanel({base,mount,listPath,image},verify=smbDirectory){
+async function savePanel({base,mount,listPath,image,signal},verify=smbDirectory){
  let directory=await verify(base,mount);
  const parts=panelPathParts(listPath);
  const name=parts.pop();
  for(const part of parts){
+  signal?.throwIfAborted();
   const child=join(directory,part);
   try{await mkdir(child);}
   catch(error){if(error.code!=='EEXIST')throw error;}
@@ -32,73 +33,36 @@ export async function savePanel({base,mount,listPath,image},verify=smbDirectory)
   directory=await verify(child,mount);
   if(directory!==child)throw Error('Output directory changed during save.');
  }
+ signal?.throwIfAborted();
+ if(!image)throw Error('The browser could not capture the panel.');
  const path=join(directory,name);
  await writeFile(path,image,{flag:'wx'});
  return path;
 }
 
-// Keep the snapshot on Node so closing the initiating tab does not lose the run.
-export function createPanelRecorder({readStatus,notify,verify=smbDirectory,interval=2000}){
- const jobs=new Map();
- const key=target=>JSON.stringify([target.ip,target.port]);
- const current=job=>jobs.get(key(job.target))===job;
- function prepare(settings,listPath,png){
-  const job={base:settings.dataServerMountPoint,mount:settings.dataServerFilesystem,listPath};
-  if(typeof png==='string'&&png.startsWith('data:image/png;base64,')){
-   const image=Buffer.from(png.slice('data:image/png;base64,'.length),'base64');
-   if(image.length>=33&&image.subarray(0,8).toString('hex')==='89504e470d0a1a0a')job.image=image;
-  }
-  job.check=verify(job.base,job.mount).then(()=>null,error=>error.message);
-  return job;
- }
- function finish(target){
-  const job=jobs.get(key(target));
-  if(!job)return;
-  jobs.delete(key(target));
-  clearTimeout(job.timer);
-  clearTimeout(job.timeout);
-  if(!job.image)return;
-  notify('');
-  void savePanel(job,verify).then(path=>notify('Panel PNG saved to '+path,false,'result'),
-   error=>notify('Panel PNG could not be saved for '+job.listPath+'. '+error.message,true,'result'));
- }
- function schedule(job){
-  job.timer=setTimeout(async()=>{
-   try{
-    const status=await readStatus(job.target);
-    if(!current(job))return;
-    if(status.running===false)return finish(job.target);
-   }catch(error){
-    if(current(job))notify('Waiting for MCS completion confirmation. '+error.message,true);
-   }
-   if(current(job))schedule(job);
-  },interval);
-  job.timer.unref();
- }
- function start(job,target){
-  finish(target);
-  jobs.set(key(target),job);
-  job.target=target;
-  notify('Checking NAS for panel PNG…');
-  job.timeout=setTimeout(()=>{
-   if(current(job))notify('NAS did not respond. The panel PNG may not be saved.',true);
-  },3000);
-  job.timeout.unref();
-  job.check.then(error=>{
-   clearTimeout(job.timeout);
-   if(!current(job))return;
-   if(error)notify('Panel PNG cannot be written. '+error,true);
-   else if(!job.image)notify('Panel PNG could not be captured. Acquisition continues.',true);
-   else notify('Panel PNG will be saved when acquisition finishes.');
+// Prepare the folder even if browser capture failed. A stalled share must not
+// indefinitely delay MCS configuration, and late checks must not initiate a write.
+export async function prepareRunPanel(settings,listPath,png,{verify=smbDirectory,timeoutMs=5000}={}){
+ const prefix='data:image/png;base64,';
+ const bytes=typeof png==='string'&&png.startsWith(prefix)?Buffer.from(png.slice(prefix.length),'base64'):null;
+ const image=bytes?.length>=33&&bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a'?bytes:null;
+ const controller=new AbortController();
+ let timer;
+ try{
+  const timeout=new Promise((_,reject)=>{
+   timer=setTimeout(()=>{
+    controller.abort();
+    reject(Error('NAS did not respond in time. PNG save is unconfirmed.'));
+   },timeoutMs);
   });
-  if(job.image)schedule(job);
+  const path=await Promise.race([timeout,savePanel({
+   base:settings.dataServerMountPoint,mount:settings.dataServerFilesystem,
+   listPath,image,signal:controller.signal
+  },verify)]);
+  return {message:'Panel PNG saved to '+path,warning:false};
+ }catch(error){
+  return {message:'Continuing without a confirmed panel PNG for '+listPath+'. '+error.message,warning:true};
+ }finally{
+  clearTimeout(timer);
  }
- function cancel(){
-  for(const job of jobs.values()){
-   clearTimeout(job.timer);
-   clearTimeout(job.timeout);
-  }
-  jobs.clear();
- }
- return {prepare,start,finish,cancel};
 }
