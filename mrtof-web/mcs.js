@@ -96,7 +96,7 @@ function screenshotPath(filename) {
  // :W: invokes a Windows program. Pass only characters safe inside its quoted path argument.
  if (!filename || /[^a-z0-9_ .@+\\:-]/i.test(filename) ||
      /[\\. ]$/.test(filename) || filename.replace(/^[a-z]:/i, '').includes(':')) return '';
- return filename.replace(/\.(?:mpa|lst)$/i, '') + '.png';
+ return filename.replace(/\.(?:mpa|lst)$/i, '') + '-mpant.png';
 }
 
 function mcsControl(target, connect) {
@@ -255,7 +255,7 @@ export function decodeMcsAcquisitionStatus(payload) {
  return {runtimeMs,running:started !== 0};
 }
 
-async function readAcquisitionStatus(target, connect) {
+export async function readAcquisitionStatus(target, connect = net.createConnection) {
  return decodeMcsAcquisitionStatus(await readBlock(target, ':2:0', 56, connect));
 }
 

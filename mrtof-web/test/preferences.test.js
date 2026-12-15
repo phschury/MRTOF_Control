@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {afgConfiguration} from '../public/afg-status.js';
 import assert from 'node:assert/strict';
 import {mkdir,mkdtemp,readFile,realpath,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -7,13 +8,14 @@ import {createApp} from '../server.js';
 import {createDeviceVersionController} from '../public/device-preferences.js';
 import {coveringMount,parseLinuxMountInfo} from '../data-server-storage.js';
 import {calculateAcquisition} from '../public/acquisition.js';
-import {runFromMcsFilename,stepAcquisitionNumber} from '../public/acquisition-numbers.js';
+import {nextRunFromMcsFilename,stepAcquisitionNumber} from '../public/acquisition-numbers.js';
 
 const legacy={ip:'192.0.2.10',port:'4001',mrtofHvIP:'192.0.2.11',mrtofHvPort:'',
  dacIP:'192.0.2.12',dacPort:'5001',steererIP:'',steererPort:'',mcsIP:'192.0.2.13',mcsPort:''};
 const defaults={fpgaVersion:'Wada',mrtofHvVersion:'Schury V1',dacVersion:'',steererVersion:'',
  mcsVersion:'MCS6',temperatureMonitorVersion:'',temperatureMonitorIP:'',temperatureMonitorPort:'',
  referenceAfgIP:'',flatAfgIP:'',analyteAfgIP:'',
+ referenceAfgChannel:'1',flatAfgChannel:'1',analyteAfgChannel:'1',
  referenceAfgModel:'',flatAfgModel:'',analyteAfgModel:'',
  referenceAfgMaxVpp:'',flatAfgMaxVpp:'',analyteAfgMaxVpp:''};
 
@@ -63,6 +65,7 @@ test('each function generator offers the optional GW Instek model beside its IP'
  assert.match(table,/<th scope="col">AFG Model<\/th>/);
  for(const trap of ['reference','flat','analyte']){
   const row=table.split('</tr>').find(row=>row.includes('id="'+trap+'AfgIP"'));
+  assert.match(row,new RegExp('<select id="'+trap+'AfgChannel"[^>]* disabled><option value="1">1</option><option value="2">2</option></select>'));
   assert.match(row,new RegExp('<select id="'+trap+'AfgModel" aria-label="[^"]+"><option value="">—</option><option value="GW Instek AFG-30xx">GW Instek AFG-30xx</option></select>'));
  }
 });
@@ -77,14 +80,14 @@ test('device preference versions migrate, persist, reject disabled choices and s
   const submitted={...legacy,...defaults,dacVersion:'140V',steererVersion:'350V',
    temperatureMonitorIP:' 192.0.2.14 ',temperatureMonitorPort:' 8080 ',
    referenceAfgIP:'192.0.2.15',flatAfgIP:'192.0.2.16',analyteAfgIP:'192.0.2.17',
-   flatAfgModel:'GW Instek AFG-30xx',flatAfgMaxVpp:'0.35'};
+   flatAfgChannel:'2',flatAfgModel:'GW Instek AFG-30xx',flatAfgMaxVpp:'0.35'};
   const expected={...submitted,temperatureMonitorIP:'192.0.2.14',temperatureMonitorPort:'8080'};
   let response=await request('/api/device-preferences',{devicePreferences:submitted});
   assert.equal(response.status,200);
   assert.deepEqual(response.body.devicePreferences,expected);
   assert.deepEqual(JSON.parse(await readFile(settingsFile,'utf8')).devicePreferences,expected);
   for(const [field,value] of [['fpgaVersion','Pico'],['mrtofHvVersion','Schury V2'],['mrtofHvVersion','Iseg'],
-   ['mcsVersion','MCS8'],['dacVersion','500V'],['steererVersion','other'],['temperatureMonitorVersion','V1'],['temperatureMonitorPort',1234],['flatAfgModel','unknown'],['flatAfgMaxVpp','-1'],['flatAfgMaxVpp','Infinity']]){
+   ['mcsVersion','MCS8'],['dacVersion','500V'],['steererVersion','other'],['temperatureMonitorVersion','V1'],['temperatureMonitorPort',1234],['flatAfgModel','unknown'],['flatAfgChannel','0'],['flatAfgMaxVpp','-1'],['flatAfgMaxVpp','Infinity']]){
    response=await request('/api/device-preferences',{devicePreferences:{...expected,[field]:value}});
    assert.equal(response.status,400,field+' '+value);
   }
@@ -341,7 +344,7 @@ test('individual confirmed version saves persist only that version, retaining co
  const settingsFile=join(dir,'settings.json');
  try{
   const original={...legacy,...defaults,dacVersion:'100V',steererVersion:'140V',temperatureMonitorIP:'192.0.2.14',temperatureMonitorPort:'8080'};
-  await writeFile(settingsFile,JSON.stringify({devicePreferences:original}));
+  await writeFile(settingsFile,JSON.stringify({afgChannelBase:1,devicePreferences:original}));
   const request=await client(settingsFile);
   const change={field:'dacVersion',value:'350V',confirmed:true};
   let response=await request('/api/device-preferences',{versionChange:change});
@@ -395,12 +398,12 @@ test('version dropdown confirmation cancels or immediately saves only the chosen
  assert.equal(dac.value,'140V');
 });
 
-test('MCS startup uses the trailing run number without incrementing it', () => {
-  assert.equal(runFromMcsFilename('sample_0'), 0);
-  assert.equal(runFromMcsFilename('h:\\runs\\Rb85@100_007.mpa'), 7);
-  assert.equal(runFromMcsFilename('test_2_999.LST'), 999);
+test('MCS startup advances the trailing run number by one', () => {
+  assert.equal(nextRunFromMcsFilename('sample_0'), 1);
+  assert.equal(nextRunFromMcsFilename('h:\\runs\\Rb85@100_007.mpa'), 8);
+  assert.equal(nextRunFromMcsFilename('test_2_999.LST'), 1000);
   for (const name of [undefined, '', 'sample_1000.mpa', 'sample_-1', 'sample_2.5', 'sample_1_extra', 'sample42']) {
-    assert.equal(runFromMcsFilename(name), undefined);
+    assert.equal(nextRunFromMcsFilename(name), undefined);
   }
 });
 
@@ -416,8 +419,8 @@ test('AFG reads require an explicit live request and use saved limits, models an
  const model='GW Instek AFG-30xx';
  try{
   await writeFile(file,JSON.stringify({devicePreferences:{
-   referenceAfgModel:model,referenceAfgIP:'192.0.2.1',referenceAfgMaxVpp:'0.3',
-   flatAfgModel:model,flatAfgIP:'192.0.2.2',flatAfgMaxVpp:'1',
+   referenceAfgModel:model,referenceAfgChannel:'0',referenceAfgIP:'192.0.2.1',referenceAfgMaxVpp:'0.3',
+   flatAfgModel:model,flatAfgChannel:'1',flatAfgIP:'192.0.2.2',flatAfgMaxVpp:'1',
    analyteAfgModel:model,analyteAfgIP:'192.0.2.3',
   }}));
   const path='/api/afg/read';
@@ -427,9 +430,31 @@ test('AFG reads require an explicit live request and use saved limits, models an
   assert.equal((await request(path,{})).status,400);
   assert.equal(calls.length,0);
   const {readings}= (await request(path,{explicitRead:true,ip:'192.0.2.9',referenceAfgMaxVpp:'10'})).body;
-  assert.deepEqual(calls,[1,2,3].map(n=>({ip:'192.0.2.'+n,model})));
+  assert.deepEqual(calls,[1,2,3].map(n=>({ip:'192.0.2.'+n,model,channel:n===2?2:1})));
   assert.match(readings.reference.warning,/Exceeds 0.3/);
   assert.match(readings.flat.warning,/Cannot compare/);
   assert.equal(readings.analyte.error,'Offline');
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('phase API targets saved flat channel only and rejects stale, invalid and simulated writes',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'mrtof-phase-'));
+ try{
+  const file=join(dir,'settings.json');
+  const prefs={flatAfgIP:'192.0.2.1',flatAfgModel:'GW Instek AFG-30xx',flatAfgChannel:'2'};
+  await writeFile(file,JSON.stringify({afgChannelBase:1,devicePreferences:prefs}));
+  const calls=[];
+  const afgPhaseWriter=async(target,phaseDeg)=>{calls.push({target,phaseDeg});return {phaseDeg};};
+  const path='/api/afg/phase';
+  const request=await client(file,{live:true,afgPhaseWriter});
+  const configuration=afgConfiguration((await request('/api/session')).body.devicePreferences);
+  const sim=await client(file,{afgPhaseWriter});
+  assert.equal((await sim(path,{configuration,phaseDeg:90})).body.mode,'simulation');
+  for(const phaseDeg of [null,'5',361,-360.01])assert.equal((await request(path,{configuration,phaseDeg})).status,400);
+  assert.equal((await request(path,{configuration:'old',phaseDeg:90})).status,409);
+  assert.equal(calls.length,0);
+  const result=await request(path,{configuration,phaseDeg:0,ip:'192.0.2.99',channel:1});
+  assert.equal(result.body.readings.flat.phaseDeg,0);
+  assert.deepEqual(calls,[{target:{ip:prefs.flatAfgIP,model:prefs.flatAfgModel,channel:2},phaseDeg:0}]);
  }finally{await rm(dir,{recursive:true,force:true});}
 });

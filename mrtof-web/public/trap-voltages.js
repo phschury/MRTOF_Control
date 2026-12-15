@@ -1,3 +1,5 @@
+import {afgDecimalValue,formatAfgDecimal} from './afg-status.js';
+
 // Shared validation uses the same stable field IDs as the Trap Voltages panel.
 const fieldGroups = [
   ['analyte', ['acc', 'cool', 'xfer', 'thru'], ['shim', 'v3', 'v2', 'v1']],
@@ -178,6 +180,94 @@ export function trapVoltageCounts(value) {
 
 export function trapReadbackDiffers(readback, setpoint) {
   return Math.abs(readback - setpoint) > 0.015;
+}
+
+// The trap stepper adjusts the digit immediately left of the caret.
+function hundredthsCaret(text) {
+  const dot = text.indexOf('.');
+  return dot < 0 ? text.length : Math.min(text.length, dot + 3);
+}
+
+export function bindAmplitudeInput(field, compare) {
+  bindLocalAfgInput(field, compare, () => Number(field.max), () => 'Enter a value from 0 to '+field.max+' Vpp.');
+}
+
+export function bindFrequencyInput(field, compare) {
+  bindLocalAfgInput(field, compare, () => Infinity, () => 'Enter a non-negative frequency in MHz.');
+}
+
+// The hundredths digit represents 10 kHz in MHz and 10 mV in Vpp.
+function bindLocalAfgInput(field, compare, maximum, invalidMessage) {
+  function clampCaret() {
+    if (field.selectionStart !== field.selectionEnd) return;
+    const min = hundredthsCaret(field.value);
+    if (field.selectionStart < min) field.setSelectionRange(min, min);
+  }
+  for (const event of ['focus','click','selectionchange','keyup']) {
+    field.addEventListener(event, clampCaret);
+  }
+  field.addEventListener('keydown', event => {
+    if (event.shiftKey) return;
+    const min = hundredthsCaret(field.value);
+    if (event.key === 'Home' || (event.key === 'ArrowLeft' &&
+        (event.ctrlKey || event.metaKey || event.altKey || field.selectionStart <= min))) {
+      event.preventDefault();
+      field.setSelectionRange(min, min);
+    }
+  });
+  function validate() {
+    const value = afgDecimalValue(field.value);
+    const valid = !field.value || (Number.isFinite(value) && value <= maximum());
+    field.setCustomValidity(valid ? '' : invalidMessage());
+    return valid;
+  }
+  function commit() {
+    if (!validate()) {
+      field.reportValidity();
+      return;
+    }
+    if (field.value) {
+      const caret = field.selectionStart;
+      field.value = formatAfgDecimal(afgDecimalValue(field.value));
+      field.setSelectionRange(caret, caret);
+      clampCaret();
+    }
+    compare();
+  }
+  field.addEventListener('input', validate);
+  field.addEventListener('change', () => {
+    if (!validate()) field.value = '';
+    commit();
+  });
+  bindTrapKeys(field, commit, (text, caret, direction) => {
+    if (field.disabled || !validate()) return {value:text, caret};
+    // Pad short or empty entries before stepping, even if the browser has
+    // not yet delivered a selectionchange event after a click or paste.
+    const [whole, fraction=''] = text.split('.');
+    const padded = (whole || '0') + '.' + fraction.padEnd(3,'0');
+    const position = Math.max(hundredthsCaret(padded), caret + (text.startsWith('.') ? 1 : 0));
+    const next = stepTrapVoltageText(padded, position, direction);
+    const value = afgDecimalValue(next.value);
+    return Number.isFinite(value) && value <= maximum() ? next : {value:text, caret};
+  });
+}
+
+export function bindTrapKeys(input, write, step = stepTrapVoltageText) {
+  input.addEventListener('keydown', event => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (!event.repeat) void write(input);
+    } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      const next = step(input.value, input.selectionStart ?? 0, event.key === 'ArrowUp' ? 1 : -1);
+      if (next.value !== input.value) {
+        input.value = next.value;
+        input.setSelectionRange(next.caret, next.caret);
+        input.dispatchEvent(new Event('input', {bubbles: true}));
+      }
+    }
+  });
 }
 
 // Decimal-place stepping with integer arithmetic: no binary floating-point
@@ -1026,21 +1116,7 @@ export function initializeTrapDacReadback(panel) {
   }
 
   for (const input of inputs.values()) {
-    input.addEventListener('keydown', event => {
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        if (!event.repeat) void write(input);
-      } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-        event.preventDefault();
-        const next = stepTrapVoltageText(input.value, input.selectionStart ?? 0, event.key === 'ArrowUp' ? 1 : -1);
-        if (next.value !== input.value) {
-          input.value = next.value;
-          input.setSelectionRange(next.caret, next.caret);
-          input.dispatchEvent(new Event('input', {bubbles: true}));
-        }
-      }
-    });
+    bindTrapKeys(input, write);
   }
 
   async function read() {

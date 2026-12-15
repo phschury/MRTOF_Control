@@ -168,6 +168,41 @@ function spectrumElements(){
 const fixture={modelName:'Dual exponential Gaussian (DEG)',model:'dualExpGaussian',params:{center:{value:102,sigma:.001},fwhm:{value:.1,sigma:.01}},metrics:{mrp:510,skewness:.125},fitCurve:[{x:102,y:10}]};
 function event(x,ctrlKey=true){return {clientX:x,clientY:30,ctrlKey,button:0,pointerId:1,preventDefault(){},stopImmediatePropagation(){}};}
 
+test('Expand ROI uses one plain drag, preserves the old interval and supports Escape',()=>{
+ const elements=spectrumElements(),{plot}=elements,expandButton={events:{},addEventListener:plot.addEventListener};
+ const changes=[];
+ const ui=createMcsFitUI({...elements,expandButton,onRoiChange:(...args)=>changes.push(args),redraw(){}});
+ ui.update(state());
+ plot.events.contextmenu(event(120,false));
+ assert.equal(expandButton.disabled,true);
+ ui.update({...state(),roi:[101,102]});
+ plot.events.contextmenu(event(120,false));
+ assert.equal(expandButton.disabled,false);
+ expandButton.events.click();
+ let blocked=0;
+ const ctrl={...event(80),stopImmediatePropagation(){blocked++;}};
+ plot.events.pointerdown(ctrl);
+ plot.events.mousedown(ctrl);
+ plot.events.pointermove(event(390));
+ plot.events.pointerup(event(390));
+ assert.equal(blocked,2);
+ assert.deepEqual(changes,[]);
+ assert.deepEqual(ui.roi,[101,102]);
+ plot.events.pointerdown(event(370,false));
+ plot.events.pointerup(event(170,false));
+ assert.deepEqual(changes,[[[101,103.5],[101,102]]]);
+ plot.events.pointerdown(event(120,false));plot.events.pointerup(event(220,false));
+ assert.deepEqual(ui.roi,[101,103.5]);
+ expandButton.events.click();
+ plot.events.pointerdown(event(80,false));
+ plot.ownerDocument.events.keydown({...event(80,false),key:'Escape'});
+ plot.events.pointerup(event(220,false));
+ assert.equal(changes.length,1);
+ expandButton.events.click();
+ plot.events.pointerdown(event(80,false));plot.events.pointerup(event(120,false));
+ assert.deepEqual(changes[1],[[100.6,103.5],[101,103.5]]);
+});
+
 test('ROI drag blocks wheel zoom in either direction until release or cancellation',()=>{
  const elements=spectrumElements(),{plot}=elements;
  const ui=createMcsFitUI({...elements,redraw(){}});

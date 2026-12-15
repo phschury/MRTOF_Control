@@ -1,7 +1,8 @@
 import {afgConfiguration} from './public/afg-status.js';
-import {afgModel,afgTraps,allowedAmplitude,limitFields,readAfg,validLimit} from './afg.js';
+import {afgModel,afgTraps,allowedAmplitude,limitFields,readAfg,writeAfgPhase,validLimit} from './afg.js';
 import http from 'node:http';
-import {MCS_PORT,prepareMcsAcquisition,readMcsState,readMcsSpectrum,startMcsAcquisition,stopMcsAcquisition} from './mcs.js';
+import {createPanelRecorder} from './acquisition-png.js';
+import {readAcquisitionStatus,MCS_PORT,prepareMcsAcquisition,readMcsState,readMcsSpectrum,startMcsAcquisition,stopMcsAcquisition} from './mcs.js';
 import {createMcsMonitor} from './mcs-monitor.js';
 import {TEMPERATURE_MONITOR_PORT,readMrtofTemperature} from './temperature-monitor.js';
 import {prepareMcsFit,runMcsFit} from './mcs-fit.js';
@@ -35,7 +36,9 @@ const deviceVersions={
  mcsVersion:['MCS6'],temperatureMonitorVersion:[''],
 };
 const afgModels=['',afgModel];
+const afgChannels=['1','2'];
 const deviceChoices={...deviceVersions,
+ referenceAfgChannel:afgChannels,flatAfgChannel:afgChannels,analyteAfgChannel:afgChannels,
  referenceAfgModel:afgModels,flatAfgModel:afgModels,analyteAfgModel:afgModels,
 };
 function normalizeDevicePreferences(values={}) {
@@ -73,7 +76,7 @@ function migrateParameters(input){
  };
 }
 
-export function createApp({live=false,afgReader=readAfg,logTemperatures=false,logMcs=false,transport=exchange,trapDacReader=readTrapDacSnapshot,trapDacWriter=writeAndReadTrapDacChannel,mcsReader=readMcsSpectrum,mcsStarter=startMcsAcquisition,mcsStopper=stopMcsAcquisition,nasAdminPort=0,nasConnector=connectNas,settingsFile=new URL('./settings.json',import.meta.url),trapPresetsFile=new URL('./trap-presets.json',import.meta.url),mrtofPresetsFile=new URL('./mrtof-presets.json',import.meta.url),host='127.0.0.1'}={}) {
+export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgPhase,logTemperatures=false,logMcs=false,transport=exchange,trapDacReader=readTrapDacSnapshot,trapDacWriter=writeAndReadTrapDacChannel,mcsReader=readMcsSpectrum,mcsStarter=startMcsAcquisition,mcsStopper=stopMcsAcquisition,nasAdminPort=0,nasConnector=connectNas,settingsFile=new URL('./settings.json',import.meta.url),trapPresetsFile=new URL('./trap-presets.json',import.meta.url),mrtofPresetsFile=new URL('./mrtof-presets.json',import.meta.url),host='127.0.0.1'}={}) {
  const trapPresets=createTrapPresetStore(trapPresetsFile);
  const mrtofPresets=createTrapPresetStore(mrtofPresetsFile,{
   validate:input=>validateTrapPreset(input,{fieldIds:kekVoltageFieldIds}),
@@ -88,7 +91,18 @@ export function createApp({live=false,afgReader=readAfg,logTemperatures=false,lo
  const allowedHosts=new Set(['127.0.0.1','localhost',urlHost.toLowerCase()]);
  const seed=JSON.parse(readFileSync(new URL('./public/seed.json',import.meta.url)));
  let settings=existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile)) : {};
- if(settings.devicePreferences)settings.devicePreferences=normalizeDevicePreferences(settings.devicePreferences);
+ if(settings.devicePreferences){
+  // Older files stored zero-based indices. Convert only when loading from disk.
+  const prefs=settings.devicePreferences;
+  if(settings.afgChannelBase===undefined){
+   for(const trap of afgTraps){
+    const key=trap+'AfgChannel';
+    if(prefs[key]==='0'||prefs[key]==='1')prefs[key]=String(Number(prefs[key])+1);
+   }
+  }
+  settings.devicePreferences=normalizeDevicePreferences(prefs);
+  settings.afgChannelBase=1;
+ }
  for(const field of ['parameters','simulationParameters','lastSentParameters','lastSimulatedParameters']){
   if(Object.hasOwn(settings,field))settings[field]=migrateParameters(settings[field]);
  }
@@ -220,6 +234,8 @@ export function createApp({live=false,afgReader=readAfg,logTemperatures=false,lo
   lookupIon(timingReferenceMasses,ion,charge);
  }
  const acquisitionClients=new Set();
+ const panels=createPanelRecorder({readStatus:readAcquisitionStatus,
+  notify:(message,warning=false,kind='status')=>publishControl('panel-png:'+kind,{message,warning})});
  const controlClients=new Set(),controlUpdates=new Map();
  function sendControlUpdate(response,update){
   response.write('event: control\ndata: '+JSON.stringify(update)+'\n\n');
@@ -232,27 +248,32 @@ export function createApp({live=false,afgReader=readAfg,logTemperatures=false,lo
   controlUpdates.set(key,update);
   for(const response of controlClients)sendControlUpdate(response,update);
  }
- let afgPending;
- async function readAfgs(prefs,configuration){
-  const readings={};
-  for(const trap of afgTraps){
-   const ip=prefs[trap+'AfgIP'],model=prefs[trap+'AfgModel'];
-   if(!ip&&!model)continue;
-   try{
-    const data=await afgReader({ip,model});
+ let afgPending,phaseWriting=false;
+ function afgReading(prefs,trap,channel,data){
     const limit=prefs[trap+'AfgMaxVpp'];
     let warning='';
     if(!limit)warning='No maximum configured';
     else if(data.amplitudeUnit!=='VPP'||data.amplitude===null)warning='Cannot compare with Vpp limit';
     else if(!allowedAmplitude(prefs,trap,data.amplitude))warning='Exceeds '+limit+' Vpp maximum';
-    readings[trap]={...data,warning};
-   }catch(e){readings[trap]={error:e.message};}
+    return {...data,channel,warning};
+ }
+ async function readAfgs(prefs,configuration){
+  const readings={};
+  for(const trap of afgTraps){
+   const ip=prefs[trap+'AfgIP'],model=prefs[trap+'AfgModel'];
+   if(!ip&&!model)continue;
+   const channel=Number(prefs[trap+'AfgChannel']);
+   try{
+    const data=await afgReader({ip,model,channel});
+    readings[trap]=afgReading(prefs,trap,channel,data);
+   }catch(e){readings[trap]={channel,error:e.message};}
   }
   const snapshot={configuration,readings,readAt:Date.now()};
   if(configuration===afgConfiguration(settings.devicePreferences))publishControl('afg',snapshot);
   return snapshot;
  }
  function pollAfgs(){
+  if(phaseWriting)return;
   const prefs=settings.devicePreferences??{};
   const configuration=afgConfiguration(prefs);
   if(afgPending?.configuration===configuration)return afgPending.promise;
@@ -349,15 +370,15 @@ export function createApp({live=false,afgReader=readAfg,logTemperatures=false,lo
      const start=query.get('target')===key&&Number.isSafeInteger(offset)&&offset>=0&&offset<=samples.length ? offset : 0;
      return reply(200,{target:key,start,next:samples.length,samples:samples.slice(start),error:state?.error,simulation:!live});
     }
-    const files={'/':'index.html','/afg-status.js':'afg-status.js','/rate-meter.html':'rate-meter.html','/spectrum.html':'spectrum.html','/trap-voltages.js':'trap-voltages.js','/mrtof-voltages.js':'mrtof-voltages.js','/mrtof-voltages.css':'mrtof-voltages.css','/trap-assembly.png':'trap-assembly.png','/mrtof-electrodes.png':'mrtof-electrodes.png','/mrtof-hv-panel.png':'mrtof-hv-panel.png','/durations.js':'durations.js','/readback.js':'readback.js','/timing-plot.js':'timing-plot.js','/timing-table.js':'timing-table.js','/vendor/plotly/plotly-basic.min.js':'vendor/plotly/plotly-basic.min.js','/calculator.js':'calculator.js','/app.js':'app.js','/style.css':'style.css','/seed.json':'seed.json','/acquisition-panel.js':'acquisition-panel.js','/mcs-spectrum.js':'mcs-spectrum.js','/mcs-fit-ui.js':'mcs-fit-ui.js','/device-preferences.js':'device-preferences.js','/acquisition.js':'acquisition.js','/acquisition-numbers.js':'acquisition-numbers.js','/nubase_4.mas20.txt':'nubase_4.mas20.txt'};
+    const files={'/':'index.html','/afg-status.js':'afg-status.js','/rate-meter.html':'rate-meter.html','/spectrum.html':'spectrum.html','/trap-voltages.js':'trap-voltages.js','/mrtof-voltages.js':'mrtof-voltages.js','/mrtof-voltages.css':'mrtof-voltages.css','/trap-assembly.png':'trap-assembly.png','/mrtof-electrodes.png':'mrtof-electrodes.png','/mrtof-hv-panel.png':'mrtof-hv-panel.png','/durations.js':'durations.js','/readback.js':'readback.js','/timing-plot.js':'timing-plot.js','/timing-table.js':'timing-table.js','/vendor/plotly/plotly-basic.min.js':'vendor/plotly/plotly-basic.min.js','/calculator.js':'calculator.js','/app.js':'app.js','/style.css':'style.css','/seed.json':'seed.json','/acquisition-png.js':'acquisition-png.js','/acquisition-panel.js':'acquisition-panel.js','/mcs-spectrum.js':'mcs-spectrum.js','/mcs-fit-ui.js':'mcs-fit-ui.js','/device-preferences.js':'device-preferences.js','/acquisition.js':'acquisition.js','/acquisition-numbers.js':'acquisition-numbers.js','/nubase_4.mas20.txt':'nubase_4.mas20.txt'};
     if(!files[req.url])return reply(404,{error:'Not found'});
     const data=await readFile(new URL('./public/'+files[req.url],import.meta.url));res.writeHead(200,{'Content-Type':req.url.endsWith('.js')?'text/javascript':req.url.endsWith('.css')?'text/css':req.url.endsWith('.json')?'application/json':req.url.endsWith('.png')?'image/png':req.url.endsWith('.txt')?'text/plain; charset=utf-8':'text/html','Content-Security-Policy':"default-src 'self'; img-src 'self' data: blob:; style-src 'self'; style-src-elem 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",'Cache-Control':'no-store'});return res.end(data);
    }
    const presetPath=req.url?.replace(/\/(load|delete)$/, '');
    const presetStore=presetRoutes.get(presetPath);
-   if(req.method!=='POST'||(!presetStore&&!['/api/acquisition/default','/api/mcs/spectrum','/api/mcs/fit','/api/mcs/header-preview','/api/mcs/state','/api/mcs/start','/api/mcs/stop','/api/mcs/plot-png','/api/data-server-mount','/api/connect-nas','/api/afg/read','/api/trap-dac/read','/api/trap-dac/write','/api/trap-dac/write-all','/api/trap-dac-connections','/api/device-preferences','/api/timing-reference','/api/hv/calibration','/api/hv/write','/api/hv/read','/api/stage','/api/read','/api/activate','/api/calculate','/api/timing-preview','/api/save','/api/timing-default','/api/rf-wait'].includes(req.url)))return reply(404,{error:'Not found'});
+   if(req.method!=='POST'||(!presetStore&&!['/api/acquisition/default','/api/mcs/spectrum','/api/mcs/fit','/api/mcs/header-preview','/api/mcs/state','/api/mcs/start','/api/mcs/stop','/api/mcs/plot-png','/api/data-server-mount','/api/connect-nas','/api/afg/read','/api/afg/phase','/api/trap-dac/read','/api/trap-dac/write','/api/trap-dac/write-all','/api/trap-dac-connections','/api/device-preferences','/api/timing-reference','/api/hv/calibration','/api/hv/write','/api/hv/read','/api/stage','/api/read','/api/activate','/api/calculate','/api/timing-preview','/api/save','/api/timing-default','/api/rf-wait'].includes(req.url)))return reply(404,{error:'Not found'});
    if(req.headers['x-mrtof-token']!==token||!req.headers['content-type']?.startsWith('application/json'))return reply(403,{error:'Invalid session token or content type. Refresh this page if the server was restarted.'});
-   const requestLimit=req.url==='/api/mcs/plot-png'?12*1024*1024:20000;
+   const requestLimit=['/api/mcs/plot-png','/api/mcs/start'].includes(req.url)?12*1024*1024:20000;
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>requestLimit)throw Error('Request too large');}const b=JSON.parse(raw);
    const origin=req.headers['x-mrtof-client'];
    const publish=(key,value)=>publishControl(key,value,origin);
@@ -479,7 +500,9 @@ export function createApp({live=false,afgReader=readAfg,logTemperatures=false,lo
      if(starting){
       const acquisitionRunFolder=currentAcquisitionFolder();
       try{
+       const panel=panels.prepare(settings,setup.listPath,b.panelPng);
        await mcsStarter(target,setup,{beforeStart});
+       panels.start(panel,target);
        result={listPath:setup.listPath};
       }catch(error){
        result={error:error.message};
@@ -495,7 +518,10 @@ export function createApp({live=false,afgReader=readAfg,logTemperatures=false,lo
        }
       }
       if('error' in result)return reply(502,result);
-     }else result=await mcsStopper(target,b?.fallback);
+     }else {
+      result=await mcsStopper(target,b?.fallback);
+      panels.finish(target);
+     }
      mcsMonitor.refreshAfterAcquisitionChange();
      publish('mcs',randomUUID());
      return reply(200,result);
@@ -584,7 +610,29 @@ export function createApp({live=false,afgReader=readAfg,logTemperatures=false,lo
      return reply(502,failure);
     }finally{trapDacWriteInFlight=false;}
    }
+   if(req.url==='/api/afg/phase'){
+    const prefs=settings.devicePreferences??{};
+    const {phaseDeg,configuration}=b??{};
+    if(!Number.isFinite(phaseDeg)||Math.abs(phaseDeg)>360)return reply(400,{error:'Enter a phase between −360° and 360°.'});
+    if(!live)return reply(200,{mode:'simulation'});
+    if(configuration!==afgConfiguration(prefs))return reply(409,{error:'AFG settings changed. Refresh before retrying.'});
+    if(busy||afgPending)return reply(409,{error:'Another operation is in progress. Press Enter again when it finishes.'});
+    const target={ip:prefs.flatAfgIP,model:prefs.flatAfgModel,channel:Number(prefs.flatAfgChannel)};
+    if(!target.ip||!target.model)return reply(400,{error:'Configure the flat trap AFG in Preferences.'});
+    phaseWriting=busy=true;
+    try{
+     const data=await afgPhaseWriter(target,phaseDeg);
+     const previous=controlUpdates.get('afg')?.value;
+     const flat=afgReading(prefs,'flat',target.channel,data);
+     const snapshot={configuration,readings:{...previous?.readings,flat},readAt:Date.now()};
+     publishControl('afg',snapshot);
+     return reply(200,snapshot);
+    }catch(error){
+     return reply(502,{error:error.message});
+    }finally{phaseWriting=busy=false;}
+   }
    if(req.url==='/api/afg/read'){
+    if(phaseWriting)return reply(409,{error:'Phase write in progress.'});
     if(!live)return reply(200,{mode:'simulation'});
     if(b?.explicitRead!==true)return reply(400,{error:'Use Read AFGs to request readings.'});
     return reply(200,await pollAfgs());
@@ -716,7 +764,7 @@ export function createApp({live=false,afgReader=readAfg,logTemperatures=false,lo
        return reply(400,{error:'Enter device addresses and ports as text.'});
      for(const [field,enabled] of Object.entries(deviceChoices))
       if(Object.hasOwn(submitted,field)&&(typeof submitted[field]!=='string'||!enabled.includes(submitted[field].trim())))
-       return reply(400,{error:'Unsupported or disabled device version or model: '+field});
+       return reply(400,{error:'Unsupported or disabled device version, model or channel: '+field});
     }
     // Partial version saves never overwrite unsaved address/port edits.
     const devicePreferences=normalizeDevicePreferences({...settings.devicePreferences,...submitted});
@@ -724,7 +772,7 @@ export function createApp({live=false,afgReader=readAfg,logTemperatures=false,lo
     busy=true;
     try{
      const old=settings.devicePreferences;
-     await persistSettings({...settings,devicePreferences});
+     await persistSettings({...settings,devicePreferences,afgChannelBase:1});
      for(const key of controlUpdates.keys()){
       if((key.startsWith('trap:')&&(old?.dacIP!==devicePreferences.dacIP||old?.dacPort!==devicePreferences.dacPort))||
        (key.startsWith('hv:')&&(old?.mrtofHvIP!==devicePreferences.mrtofHvIP||old?.mrtofHvPort!==devicePreferences.mrtofHvPort)))controlUpdates.delete(key);
@@ -925,6 +973,7 @@ export function createApp({live=false,afgReader=readAfg,logTemperatures=false,lo
   });
   server.on('close',()=>clearInterval(afgTimer));
  }
+ server.on('close',panels.cancel);
  if(live&&logMcs){
   server.on('listening',mcsMonitor.start);
   server.on('close',mcsMonitor.stop);

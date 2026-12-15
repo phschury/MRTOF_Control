@@ -1,6 +1,7 @@
+import { captureAcquisitionPanel } from './acquisition-png.js';
 import { acquisitionDefaults, mcsAcquisitionAvailable, previewAcquisitionTiming, receiveControlUpdate, requestMcsAcquisition, requestMcsHeaderPreview, requestMcsState, requestMcsStop, saveAcquisitionDefault, saveTimingReference, scaledTimingWarning } from './app.js';
 import { calculateAcquisition, defaultAcquisitionNuclide, defaultAnalyteLaps, defaultRelativePosition, defaultTofOffsetUs, lookupIon, memoHeader, memoHeaderLimits, parseNubase, tagIonRoles } from './acquisition.js';
-import { acquisitionNumber, acquisitionNumberRules, mcsBinWidths, relativePositionLimits, runFromMcsFilename, stepAcquisitionNumber, timingReferenceNumberRules, validAcquisitionNumber } from './acquisition-numbers.js';
+import { acquisitionNumber, acquisitionNumberRules, mcsBinWidths, relativePositionLimits, nextRunFromMcsFilename, stepAcquisitionNumber, timingReferenceNumberRules, validAcquisitionNumber } from './acquisition-numbers.js';
 
 const setup = document.getElementById('daqSetup');
 const panels = document.getElementById('daqPanels');
@@ -167,7 +168,7 @@ readout(mcsMassRange, 'highestMassToCharge', 'Highest m/q', 4, 'Mass-to-charge r
 
 const run = panel('Run details');
 input(run, 'nickname', 'Nickname', '', 'text', 'Defaults to the Analyte name followed by @ and the lap count, such as Rb85@100. Enter your own nickname or clear the field and leave it to restore the default.');
-input(run, 'run', 'Run#', 1, 'number', 'Nonnegative integer appended to Nickname. On load, a live MCS filename ending in _0 through _999 sets Run#. Increments after every live start attempt, including failed attempts. Press Enter to save a manual change. It resets to 1 when the Node server advances the dated output folder at midnight.');
+input(run, 'run', 'Run#', 1, 'number', 'Nonnegative integer appended to Nickname. On load, a live MCS filename ending in _0 through _999 sets Run# to the suffix plus one. Increments after every live start attempt, including failed attempts. Press Enter to save a manual change. It resets to 1 when the Node server advances the dated output folder at midnight.');
 fields.run.min = String(acquisitionNumberRules.run.min);
 fields.run.step = '1';
 fields.run.required = true;
@@ -244,6 +245,13 @@ acquisitionEvents.addEventListener('control', event => {
   const change = JSON.parse(event.data);
   if (controlRevisions.get(change.key) === change.id) return;
   controlRevisions.set(change.key, change.id);
+  if (change.key.startsWith('panel-png:')) {
+    const note = document.getElementById(change.key === 'panel-png:result' ? 'panelPngResult' : 'panelPngStatus');
+    note.hidden = !change.value.message;
+    note.classList.toggle('daq-warning', change.value.warning);
+    note.textContent = (change.value.warning ? 'Warning: ' : '') + change.value.message;
+    return;
+  }
   receiveControlUpdate(change);
 });
 acquisitionEvents.addEventListener('diagnostics', event => {
@@ -530,13 +538,17 @@ start.addEventListener('click', async () => {
   const { settings, values } = candidate;
   const tags = acquisitionTags(settings, values);
   if (exec.checked) {
+    const snapshot = Promise.race([
+      captureAcquisitionPanel(setup.closest('.system-page')).catch(() => null),
+      new Promise(resolve => setTimeout(() => resolve(null), 2500)),
+    ]).then(png => png?.length < 11000000 ? png : null);
     setMcsBusy(true);
     runStatus.textContent = 'Preparing MCS settings and applying FPGA timing…';
     runChanged = true;
     let result;
     try {
       const setup = { ...mcsAcquisitionSetup(settings, values), run: settings.run };
-      result = await requestMcsAcquisition(setup, settings, tags);
+      result = await requestMcsAcquisition(setup, settings, tags, snapshot);
       runStatus.textContent = 'MCS acquisition started. Expected list file: ' + result.listPath;
     } catch (error) {
       result = error.diagnostic ?? {};
@@ -800,7 +812,7 @@ async function initializeRun() {
   } catch {
     return; // Keep the saved default when MCS is unavailable.
   }
-  const number = runFromMcsFilename(state.files?.filename);
+  const number = nextRunFromMcsFilename(state.files?.filename);
   if (runChanged || number === undefined) return;
   fields.run.value = String(number);
   savedValues.set(fields.run, number);

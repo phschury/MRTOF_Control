@@ -141,9 +141,10 @@ test('Trap Voltages tab serves its trap assembly illustration',async()=>{
  assert.match(trapSection[1],/<div class="reference-trap-voltage-labels"[^>]*>\s*<span>V1<\/span>\s*<span>V2<\/span>\s*<span>V3<\/span>\s*<span>Shim<\/span>/);
  assert.match(trapSection[1],/<div class="analyte-trap-phase-labels"[^>]*>\s*<span>Acc\. A<\/span>\s*<span>Acc\. R<\/span>\s*<span>Cool<\/span>\s*<span>Xfer<\/span>\s*<span>Thru<\/span>/);
  const rfControls=trapSection[1].split('<div class="trap-assembly-layout">')[0];
- assert.deepEqual([...rfControls.matchAll(/<input id="([^"]+)" type="number" step="any"(?: disabled)?>/g)].map(match=>match[1]),[
+ assert.deepEqual([...rfControls.matchAll(/<input id="([^"]+)" type="(?:number" step="any|text" inputmode="decimal)"[^>]*>/g)].map(match=>match[1]),[
   'analyte-frequency','analyte-v-afg','flat-frequency','flat-v-afg','flat-phase','reference-frequency','reference-v-afg',
  ]);
+ assert.equal(rfControls.match(/-frequency" type="text" inputmode="decimal"/g).length,3);
  const grids=[...trapSection[1].matchAll(/<div class="trap-voltage-grid">([\s\S]*?)<\/div>/g)];
  assert.equal(grids.length,3);
  const spacer='<span class="trap-voltage-grid-spacer" aria-hidden="true"></span>';
@@ -173,7 +174,8 @@ test('Trap Voltages tab serves its trap assembly illustration',async()=>{
 test('Trap Voltages preset schema matches all 64 fields and enforces name and description limits',async()=>{
  const html=await readFile(new URL('../public/index.html',import.meta.url),'utf8');
  const section=html.match(/<section[^>]*data-page="trap-voltages"[^>]*>([\s\S]*?)<\/section>/)[1];
- const fieldIds=[...section.matchAll(/<input id="([^"]+)"[^>]*type="text" inputmode="decimal"[^>]*>/g)].map(([,id])=>id);
+ const grids=[...section.matchAll(/<div class="trap-voltage-grid">([\s\S]*?)<\/div>/g)].map(m=>m[1]).join('');
+ const fieldIds=[...grids.matchAll(/<input id="([^"]+)"[^>]*type="text" inputmode="decimal"[^>]*>/g)].map(([,id])=>id);
  assert.deepEqual(fieldIds,trapVoltageFieldIds);
  assert.equal(fieldIds.length,64);
  assert.equal(new Set(fieldIds).size,64);

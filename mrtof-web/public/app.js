@@ -1,4 +1,5 @@
-import {afgNames,afgConfiguration,afgStatus} from './afg-status.js';
+import {bindTrapKeys,bindAmplitudeInput,bindFrequencyInput} from './trap-voltages.js';
+import {afgDecimalValue,afgNames,afgConfiguration,afgStatus,formatAfgDecimal,populateAfgInputs} from './afg-status.js';
 import { acquisitionTimingOverrides, calibratedNoLapTime } from './acquisition.js';
 import {basicTimingSlots,vetoTimingSlots} from './calculator.js';
 import {durationsFromTicks,roundTimingInput} from './durations.js';
@@ -46,8 +47,11 @@ const connectionFields={
  referenceAfgIP:'mrtof.referenceAfgIP',
  flatAfgIP:'mrtof.flatAfgIP',
  analyteAfgIP:'mrtof.analyteAfgIP',
+ referenceAfgChannel:'mrtof.referenceAfgChannel',
  referenceAfgModel:'mrtof.referenceAfgModel',
+ flatAfgChannel:'mrtof.flatAfgChannel',
  flatAfgModel:'mrtof.flatAfgModel',
+ analyteAfgChannel:'mrtof.analyteAfgChannel',
  analyteAfgModel:'mrtof.analyteAfgModel',
  referenceAfgMaxVpp:'mrtof.referenceAfgMaxVpp',
  flatAfgMaxVpp:'mrtof.flatAfgMaxVpp',
@@ -72,13 +76,65 @@ const versionController=createDeviceVersionController({
 });
 versionController.setBusy(true);
 
+function updateAfgChannels(){
+ for(const trap of Object.keys(afgNames)){
+  $(trap+'AfgChannel').disabled=$(trap+'AfgModel').value!=='GW Instek AFG-30xx';
+ }
+}
+for(const trap of Object.keys(afgNames)){
+ $(trap+'AfgModel').addEventListener('change',updateAfgChannels);
+}
 const afgOutput=$('afgReadback');
+const afgSources=new Map();
 let afgRevision=0, afgConfig, afgReadings={};
+const phaseInput=$('flat-phase');
+const phaseStatus=$('phaseStatus');
+let phasePending=false;
+function phaseValue(){
+ const text=phaseInput.value.trim();
+ return /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(text)?Number(text):NaN;
+}
+function markPhase(){
+ phaseInput.classList.toggle('trap-voltage-dirty',phaseInput.value!==''&&phaseValue()!==afgReadings.flat?.phaseDeg);
+}
+phaseInput.addEventListener('input',()=>{
+ markPhase();
+ phaseStatus.textContent='';
+});
+bindTrapKeys(phaseInput,async()=>{
+ if(phasePending||$('afgRead').disabled)return;
+ const phaseDeg=phaseValue();
+ if(!Number.isFinite(phaseDeg)||Math.abs(phaseDeg)>360){
+  phaseStatus.textContent='Enter a phase between −360° and 360°.';
+  return;
+ }
+ if(!phaseInput.classList.contains('trap-voltage-dirty'))return;
+ const revision=afgRevision;
+ phasePending=true;
+ $('afgRead').disabled=true;
+ phaseStatus.textContent='Setting flat trap burst phase…';
+ try{
+  const result=await request('afg/phase',{phaseDeg,configuration:afgConfig});
+  if(revision!==afgRevision)return;
+  if(result.mode==='simulation'){
+   phaseStatus.textContent='Simulation mode. Phase was not sent to hardware.';
+   return;
+  }
+  if(result.configuration!==afgConfig||result.readings?.flat?.phaseDeg!==phaseDeg)throw Error('Unexpected phase readback.');
+  showAfgReadings(result);
+  phaseStatus.textContent='Flat trap burst phase verified at '+phaseDeg+'°.';
+ }catch(error){
+  if(revision===afgRevision)phaseStatus.textContent='Phase not verified. '+error.message;
+ }finally{
+  phasePending=false;
+  $('afgRead').disabled=false;
+ }
+});
 function compareAfgs(){
  const errors=[];
  for(const [trap,name] of Object.entries(afgNames)){
   const frequency=$(trap+'-frequency'), amplitude=$(trap+'-v-afg');
-  const status=afgStatus(afgReadings[trap],frequency.valueAsNumber,amplitude.valueAsNumber);
+  const status=afgStatus(afgReadings[trap],afgDecimalValue(frequency.value),afgDecimalValue(amplitude.value));
   frequency.classList.toggle('afg-mismatch',status.frequency);
   amplitude.classList.toggle('afg-mismatch',status.amplitude);
   if(status.error)errors.push(name+' AFG: '+status.error);
@@ -90,6 +146,7 @@ document.querySelector('.trap-rf-controls').addEventListener('change',compareAfg
 function applyAfgLimits(values){
  const next=afgConfiguration(values);
  if(afgConfig===next)return;
+ phaseStatus.textContent='';
  afgConfig=next;
  afgReadings={};
  compareAfgs();
@@ -97,19 +154,26 @@ function applyAfgLimits(values){
  afgOutput.replaceChildren();
  for(const trap of Object.keys(afgNames)){
   const field=$(trap+'-v-afg');
+  const source=JSON.stringify(['IP','Channel','Model'].map(key=>values[trap+'Afg'+key]));
+  if(afgSources.get(trap)!==source){
+   $(trap+'-frequency').value='';
+   field.value='';
+   if(trap==='flat')$('flat-phase').value='';
+   afgSources.set(trap,source);
+  }
   const limit=values[trap+'AfgMaxVpp'];
   field.disabled=!(Number(limit)>0);
-  field.min='0';
+  field.setCustomValidity('');
   field.max=limit||'';
-  field.title=field.disabled?'Save a positive Max Set Value in Preferences to enable entry.':'Maximum '+limit+' Vpp';
-  if(field.disabled||!field.validity.valid)field.value='';
+  field.title=field.disabled?'Save a positive Max Set Value in Preferences to enable entry.':'Local only. Maximum '+limit+' Vpp. Up/Down adjusts at most 10 mV per step.';
+  if(field.disabled||afgDecimalValue(field.value)>Number(limit))field.value='';
  }
+ markPhase();
 }
 applyAfgLimits({});
 for(const trap of Object.keys(afgNames)){
- const field=$(trap+'-v-afg');
- field.addEventListener('input',()=>{if(!field.validity.valid)field.reportValidity();});
- field.addEventListener('change',()=>{if(!field.validity.valid)field.value='';});
+ bindFrequencyInput($(trap+'-frequency'),compareAfgs);
+ bindAmplitudeInput($(trap+'-v-afg'),compareAfgs);
 }
 $('afgRead').addEventListener('click',async()=>{
  const revision=afgRevision;
@@ -119,14 +183,19 @@ $('afgRead').addEventListener('click',async()=>{
   const snapshot=await request('afg/read',{explicitRead:true});
   if(revision!==afgRevision)return;
   if(snapshot.mode==='simulation')afgOutput.textContent='Simulation mode. No AFGs contacted.';
-  else showAfgReadings(snapshot);
+  else showAfgReadings(snapshot,true);
  }catch(error){
   if(revision===afgRevision)afgOutput.textContent=error.message;
  }finally{$('afgRead').disabled=false;}
 });
-function showAfgReadings({configuration,readings}){
+function showAfgReadings({configuration,readings},refresh=false){
   if(configuration!==afgConfig)return;
+  for(const [trap,data] of Object.entries(readings)){
+   populateAfgInputs(trap,data,$,refresh);
+  }
   afgReadings=readings;
+  markPhase();
+  if(refresh)phaseStatus.textContent='';
   compareAfgs();
   afgOutput.textContent=Object.keys(readings).length?'':'Configure the function generators in Preferences.';
   for(const [trap,data] of Object.entries(readings)){
@@ -134,13 +203,14 @@ function showAfgReadings({configuration,readings}){
    const units={VPP:'Vpp',VRMS:'Vrms',DBM:'dBm'};
    const parts=data.error?[data.error]:[
     data.waveform,
-    data.frequencyHz===null?null:data.frequencyHz/1e6+' MHz',
+    data.frequencyHz===null?null:formatAfgDecimal(data.frequencyHz/1e6)+' MHz',
     data.amplitude===null?null:data.amplitude+' '+units[data.amplitudeUnit],
+    data.outputActive===undefined?'Output unknown':data.outputActive?'Output on':'Output off',
     data.burst?'Burst on':'Burst off',
     data.phaseDeg===null?null:'Phase '+data.phaseDeg+'°',
     data.warning,
    ];
-   row.textContent=afgNames[trap]+' CH1 · '+parts.filter(Boolean).join(' · ');
+   row.textContent=afgNames[trap]+' CH'+data.channel+' · '+parts.filter(Boolean).join(' · ');
    if(data.error||data.warning)row.dataset.warning='true';
    afgOutput.append(row);
   }
@@ -148,6 +218,7 @@ function showAfgReadings({configuration,readings}){
 function showDevicePreferences(values){
  applyAfgLimits(values);
  for(const id of preferenceIDs)if(typeof values[id]==='string')$(id).value=values[id];
+ updateAfgChannels();
  versionController.synchronize(values);
 }
 
@@ -334,6 +405,7 @@ if(session.devicePreferences){
    }
   }
  }catch{ /* Browser storage may be disabled. */ }
+ updateAfgChannels();
  if(foundBrowserSettings)await saveDevicePreferences(true);
 }
 versionController.setBusy(false);
@@ -513,10 +585,10 @@ function mcsAcquisitionRequest(setup, settings, tags) {
 export function requestMcsHeaderPreview(setup, settings, tags) {
  return request('mcs/header-preview',mcsAcquisitionRequest(setup,settings,tags));
 }
-export function requestMcsAcquisition(setup, settings, tags) {
+export async function requestMcsAcquisition(setup, settings, tags, snapshot) {
  const body=mcsAcquisitionRequest(setup,settings,tags);
  stageID=null;stagedSnapshot=null;gate();
- return request('mcs/start',{...body,exec:true});
+ return request('mcs/start',{...body,exec:true,panelPng:await snapshot});
 }
 export function requestMcsState() {
  return request('mcs/state',{});

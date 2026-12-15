@@ -995,6 +995,7 @@ body {
   line-height: 0;
 }
 
+.trap-rf-controls input[inputmode],
 .trap-rf-controls input[type="number"] {
   box-sizing: border-box;
   height: var(--rf-field-height);
@@ -1163,6 +1164,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+#flat-phase.trap-voltage-dirty,
 .trap-voltage-grid input.trap-voltage-dirty {
   background: #fff49a;
 }
@@ -1223,7 +1225,9 @@ body {
   width: 23%;
 }
 
-.function-generators td:nth-child(3) { width: 31%; }
+.function-generators { max-width: 48rem; }
+.function-generators td:nth-child(3) { width: 3.5rem; }
+.function-generators td:nth-child(4) { width: 28%; }
 .function-generators td:last-child { width: 19%; }
 
 .device-ip {
@@ -1245,7 +1249,7 @@ body {
   font: inherit;
 }
 #afgErrors { color: #b00000; font-weight: 600; }
-.trap-rf-controls input[type="number"].afg-mismatch { background-color: #ffd6d6; }
+.trap-rf-controls input.afg-mismatch { background-color: #ffd6d6; }
 #afgReadback { font-size: 0.9rem; }
 #afgReadback [data-warning], .trap-rf-controls input:invalid {
   color: #851414;
@@ -1501,6 +1505,11 @@ body {
 
 /* Analyzer-style Ctrl-drag selects an ROI independently of Plotly zoom. */
 #mcsSpectrumPlot { position: relative; }
+.mcs-expand-hint {
+  position: absolute; top: 4px; left: 8px; z-index: 10; pointer-events: none;
+  padding: 3px 8px; background: #fff0be; color: #614300; border-radius: 4px;
+  font-size: 0.85rem;
+}
 .mcs-roi-preview {
   position: absolute; pointer-events: none; z-index: 10;
   background: rgba(255,200,0,.20); border-left: 1px solid #b47800;

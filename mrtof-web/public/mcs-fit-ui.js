@@ -66,7 +66,7 @@ export function fitMetricText(result) {
   skewness:Number.isFinite(result.metrics?.skewness)?(100*result.metrics.skewness).toFixed(2)+'%':'—'};
 }
 
-export function createMcsFitUI({plot,menu,clearButton,clearFitButton,fitButton,panel,closePanelButton,handle,refitButton,
+export function createMcsFitUI({plot,menu,expandButton,clearButton,clearFitButton,fitButton,panel,closePanelButton,handle,refitButton,
  panelStatus,metricList,metricFields,redraw,requestFit,onRoiChange=()=>{},localRoi=false,detachButton,onDetach,
  scaleButton,getScale,onToggleScale}) {
  let state,roi=null,result=null,fitReadKey=null,drag=null,revision=0,serial=0,pending=false,fitError='';
@@ -156,9 +156,15 @@ export function createMcsFitUI({plot,menu,clearButton,clearFitButton,fitButton,p
  const change=()=>{revision++;renderPanel();void redraw();};
  function resetFit() {serial++;result=null;fitReadKey=null;pending=false;fitError='';panelDismissed=false;clearFitButton.hidden=true;}
  function clearFit() {resetFit();closeMenu();change();}
- function setRoi(next) {
+ let expandHint=null;
+ function cancelExpansion() {
+  expandHint?.remove();
+  expandHint=null;
+  if(drag?.expandFrom)releaseDrag();
+ }
+ function setRoi(next,expandFrom) {
   if(JSON.stringify(next)===JSON.stringify(roi))return;
-  roi=next;resetFit();onRoiChange(roi?[...roi]:null);change();
+  roi=next;resetFit();onRoiChange(roi?[...roi]:null,expandFrom);change();
  }
  function clear() {closeMenu();setRoi(null);}
  function update(next) {
@@ -170,6 +176,7 @@ export function createMcsFitUI({plot,menu,clearButton,clearFitButton,fitButton,p
   const nextRoi=hasServerRoi?(next.roi??null):changedSource?null:roi;
   const roiChanged=JSON.stringify(nextRoi)!==JSON.stringify(roi);
   if(changedSource||newRun||roiChanged||(!next.spectrum&&state?.spectrum)) {
+   cancelExpansion();
    roi=nextRoi;resetFit();closeMenu();revision++;
   }
   state=next;
@@ -177,6 +184,8 @@ export function createMcsFitUI({plot,menu,clearButton,clearFitButton,fitButton,p
   renderPanel();
  }
  function openMenu(x,y) {
+  cancelExpansion();
+  if(expandButton)expandButton.disabled=!roi||!state?.spectrum;
   const bounds=menu.parentElement.getBoundingClientRect();
   if(scaleButton)scaleButton.textContent=getScale()==='log'?'Linear scale':'Log scale';
   clearButton.disabled=!roi;
@@ -187,33 +196,40 @@ export function createMcsFitUI({plot,menu,clearButton,clearFitButton,fitButton,p
   menu.style.top=Math.max(0,Math.min(y-bounds.top,bounds.height-menu.offsetHeight))+'px';
   (fitButton.disabled?(clearButton.disabled?scaleButton??detachButton??plot:clearButton):fitButton).focus();
  }
+ function releaseDrag() {
+  const previous=drag;drag=null;
+  previous.preview.remove();
+  if(plot.hasPointerCapture(previous.pointerId))plot.releasePointerCapture(previous.pointerId);
+  return previous;
+ }
  function endDrag(event,commit) {
   if(!drag||event.pointerId!==drag.pointerId)return;
   stop(event);
-  const previous=drag;drag=null;
+  const previous=releaseDrag();
   const end=Math.max(0,Math.min(previous.axis._length,event.clientX-previous.left));
-  previous.preview.remove();
-  if(plot.hasPointerCapture(previous.pointerId))plot.releasePointerCapture(previous.pointerId);
+  if(previous.expandFrom)cancelExpansion();
   if(commit&&Math.abs(end-previous.start)>=3&&previous.source===sourceKey(state)) {
    const bounds=[previous.axis.p2d(previous.start),previous.axis.p2d(end)].sort((a,b)=>a-b);
    if(bounds.every(Number.isFinite)&&bounds[0]<bounds[1]) {
-    setRoi(bounds);
+    const old=previous.expandFrom;
+    setRoi(old?[Math.min(old[0],bounds[0]),Math.max(old[1],bounds[1])]:bounds,old);
    }
   }
  }
  plot.addEventListener('pointerdown',event=>{
   // The Analyzer uses Ctrl+left drag even on macOS.
-  if(drag||!event.ctrlKey||event.button!==0||!state?.spectrum)return;
+  if(drag||(!event.ctrlKey&&!expandHint)||event.button!==0||!state?.spectrum)return;
   const p=plotPosition(plot,event);
   if(!p)return;
   stop(event);closeMenu();
+  if(expandHint&&event.ctrlKey)return;
   const preview=doc.createElement('div');preview.className='mcs-roi-preview';
   Object.assign(preview.style,{left:(p.axis._offset+p.x)+'px',top:p.yaxis._offset+'px',height:p.yaxis._length+'px',width:'0px'});
   plot.appendChild(preview);
-  drag={pointerId:event.pointerId,axis:p.axis,left:p.left,start:p.x,preview,source:sourceKey(state)};
+  drag={expandFrom:expandHint?roi:undefined,pointerId:event.pointerId,axis:p.axis,left:p.left,start:p.x,preview,source:sourceKey(state)};
   plot.setPointerCapture(event.pointerId);
  },true);
- plot.addEventListener('mousedown',event=>{if(drag)stop(event);},true);
+ plot.addEventListener('mousedown',event=>{if(drag||(expandHint&&event.ctrlKey))stop(event);},true);
  // Pointer capture does not capture wheel events. Plotly would zoom and
  // change the pixel-to-TOF mapping while the ROI is being drawn.
  plot.addEventListener('wheel',event=>{if(drag)stop(event);},{capture:true,passive:false});
@@ -241,6 +257,18 @@ export function createMcsFitUI({plot,menu,clearButton,clearFitButton,fitButton,p
  });
  doc.addEventListener('pointerdown',event=>{if(!menu.contains(event.target))closeMenu();});
  doc.addEventListener('keydown',event=>{if(!menu.hidden&&event.key==='Escape'){closeMenu();plot.focus();}});
+ expandButton?.addEventListener('click',()=>{
+  closeMenu();
+  if(!roi||expandHint)return;
+  expandHint=doc.createElement('div');
+  expandHint.className='mcs-expand-hint';
+  expandHint.textContent='Drag without Ctrl to expand ROI · Esc to cancel';
+  plot.appendChild(expandHint);
+  plot.focus();
+ });
+ doc.addEventListener('keydown',event=>{
+  if(expandHint&&event.key==='Escape'){stop(event);cancelExpansion();}
+ },true);
  clearButton.addEventListener('click',clear);
  clearFitButton.addEventListener('click',clearFit);
  detachButton?.addEventListener('click',()=>{closeMenu();onDetach();});

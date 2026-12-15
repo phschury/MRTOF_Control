@@ -6,11 +6,11 @@ export function acquisitionNumber(value) {
   return Number(value);
 }
 
-export function runFromMcsFilename(filename) {
+export function nextRunFromMcsFilename(filename) {
   const match = /_(\d+)(?:\.(?:mpa|lst))?$/i.exec(filename);
   if (!match) return undefined;
   const run = Number(match[1]);
-  return run <= 999 ? run : undefined;
+  return run <= 999 ? run + 1 : undefined;
 }
 
 export const relativePositionLimits = { min: 0.2, max: 0.8 };

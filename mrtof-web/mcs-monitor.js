@@ -61,6 +61,14 @@ export function createMcsRateHistory() {
   points = points.map(({fit,fitError,...point})=>({...point,driftNs:null}));
   message = 'New acquisition · Waiting for a new reference…';
  }
+ function expandWindow(spectrum, range) {
+  // Subtract the same bins on both sides of the next interval, keeping
+  // the original absolute centroid and fitted center as drift references.
+  if (!baseline || !spectrum) return;
+  const wider = histogramSample(spectrum, range);
+  if (reference && reference.coverage === baseline.coverage) reference.coverage = wider.coverage;
+  baseline = wider;
+ }
  function add(spectrum, range = null, temperature) {
   const current = histogramSample(spectrum, range);
   if (!Number.isFinite(current.time)) return;
@@ -162,7 +170,7 @@ export function createMcsRateHistory() {
  function recordFitError(point,error) {
   if(points.includes(point))point.fitError=String(error?.message??error);
  }
- return {reset, clearDrift, add, recordFit, recordFitError, get points(){return points;}, get message(){return message;},
+ return {reset, clearDrift, expandWindow, add, recordFit, recordFitError, get points(){return points;}, get message(){return message;},
   get referenceFitCenterUs(){return fitReference?.centerUs??null;},
   get referenceFitCenterSigmaNs(){return fitReference?.sigmaNs??null;},
   get referenceCentroidNs(){return reference ? reference.firstBinTimeNs + reference.centroidBin*reference.binWidthNs : null;}};
@@ -281,6 +289,11 @@ export function createMcsMonitor({live, getTarget, reader, readTemperature, fitt
   }
   const nextRange=parseBounds('range',range),nextRoi=parseBounds('roi',roi);
   const changedTag = Object.hasOwn(input,'channel') && input.channel !== channel;
+  const expanding = input.expandFrom !== undefined;
+  if (expanding && (changedTag || !roi || !nextRoi || JSON.stringify(input.expandFrom)!==JSON.stringify(roi) ||
+      nextRoi[0]>roi[0] || nextRoi[1]<roi[1])) {
+   throw Error('Cannot expand this ROI. Check the current selection and try again.');
+  }
   if (changedTag) {
    channel = input.channel; range = null; roi = null; sourceEpoch++;
    spectrum = undefined; geometry = undefined; error = null; reset();
@@ -289,7 +302,10 @@ export function createMcsMonitor({live, getTarget, reader, readTemperature, fitt
    const rangeChanged=JSON.stringify(nextRange)!==JSON.stringify(range);
    range=nextRange;roi=nextRoi;
    // The ROI is the monitoring window when set, independent of zoom.
-   if(roiChanged||(!roi&&rangeChanged))reset();
+   if(expanding && roiChanged) {
+    history.expandWindow(spectrum,roi);
+    version++;
+   } else if(roiChanged||(!roi&&rangeChanged))reset();
    else if(rangeChanged)version++; // publish the new viewport without clearing history
   }
   if (input.clearHistory === true) reset();

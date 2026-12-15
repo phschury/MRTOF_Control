@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {readMcsState, decodeMcsSettings, decodeMcsAcquisitionStatus, prepareMcsAcquisition, readMcsSpectrum, startMcsAcquisition, stopMcsAcquisition} from '../mcs.js';
 import {createApp} from '../server.js';
 import {compile} from '../protocol.js';
-import {initializeMcsPlot, markerLabelOffsets, MCS_VIEW_REFRESH_MS, spectrumTrace, spectrumCountRange, rateContextRegion, rateTraces, rateHoverValue, rateHistoryCsv} from '../public/mcs-spectrum.js';
+import {enableSpectrumPan, initializeMcsPlot, markerLabelOffsets, MCS_VIEW_REFRESH_MS, spectrumTrace, spectrumCountRange, rateContextRegion, rateTraces, rateHoverValue, rateHistoryCsv} from '../public/mcs-spectrum.js';
 import {createMcsMonitor,createMcsRateHistory,MCS_REFRESH_MS} from '../mcs-monitor.js';
 import {readMrtofTemperature} from '../temperature-monitor.js';
 import {acquisitionTimingOverrides, memoHeader} from '../public/acquisition.js';
@@ -111,10 +111,10 @@ test('MCS writes list-header comments and verifies active settings after startin
  includeTagDimension=false;
  const activePath='h:\\data\\261208\\runs\\Previous run';
  for(const [readback,expected] of [
-  [activePath+'.mpa',activePath+'.png'],
-  [activePath+'.lst',activePath+'.png'],
-  ['',input.folder+input.filename+'.png'],
-  ['h:\\bad%PATH%\\run.lst',input.folder+input.filename+'.png'],
+  [activePath+'.mpa',activePath+'-mpant.png'],
+  [activePath+'.lst',activePath+'-mpant.png'],
+  ['',input.folder+input.filename+'-mpant.png'],
+  ['h:\\bad%PATH%\\run.lst',input.folder+input.filename+'-mpant.png'],
  ]){
   requests.length=0;
   activeFilename=readback;
@@ -134,10 +134,10 @@ test('MCS writes list-header comments and verifies active settings after startin
  screenshotError=false;
  activeFilename=activePath+'.lst';
  assert.deepEqual(await stopMcsAcquisition(target,undefined,{connect}),{
-  stopped:true,screenshotPath:activePath+'.png',
+  stopped:true,screenshotPath:activePath+'-mpant.png',
  });
  assert.deepEqual(requests,[
-  ':2:0',':T:0:',`:W:  ./screenshot.exe -wt "MPANT - MCS6A"  -o "${activePath}.png"  `,'halt',':2:0',
+  ':2:0',':T:0:',`:W:  ./screenshot.exe -wt "MPANT - MCS6A"  -o "${activePath}-mpant.png"  `,'halt',':2:0',
  ]);
  requests.length=0;
  assert.deepEqual(await stopMcsAcquisition(target,undefined,{connect}),{stopped:false});
@@ -146,7 +146,7 @@ test('MCS writes list-header comments and verifies active settings after startin
  running=true;
  activeFilename='';
  assert.deepEqual(await stopMcsAcquisition(target,input,{connect}),{
-  stopped:true,screenshotPath:input.folder+input.filename+'.png',
+  stopped:true,screenshotPath:input.folder+input.filename+'-mpant.png',
  });
  requests.length=0;
  mismatch=true;
@@ -1294,6 +1294,19 @@ test('a selected ROI controls all rate and fit data independently of zoom',async
  assert.deepEqual(requests[1].points.map(p=>p.x),[2,3,4,5,6,7,8]);
  assert.equal(requests[1].initialFitState.params.center.value,5);
  assert.throws(()=>monitor.select({roi:[1,1]}),/Invalid MCS TOF roi/);
+ const original=monitor.snapshot();
+ assert.throws(()=>monitor.select({expandFrom:[2,8],roi:[3,9]}),/Cannot expand/);
+ assert.throws(()=>monitor.select({expandFrom:[3,8],roi:[1,9]}),/Cannot expand/);
+ const wider=monitor.select({expandFrom:[2,8],roi:[1,9]});
+ assert.deepEqual(wider.rate,original.rate);
+ assert.deepEqual(wider.range,[4,5]);
+ await monitor.poll();
+ const expanded=monitor.snapshot().rate;
+ assert.equal(expanded.points.length,original.rate.points.length+1);
+ assert.equal(expanded.points.at(-1).rate,2070/30);
+ assert.equal(expanded.points.at(-1).driftNs,0);
+ assert.equal(expanded.referenceFitCenterUs,original.rate.referenceFitCenterUs);
+ assert.deepEqual(requests.at(-1).points.map(p=>p.y),[1000,10,10,10,10,10,10,10,1000]);
  const changed=monitor.select({roi:[2,7]});
  assert.deepEqual(changed.rate.points,[]);
  assert.ok(changed.rate.revision>before.rate.revision);
@@ -1527,4 +1540,34 @@ test('MCS state retains usable data from incomplete replies', async () => {
  const missing = await readMcsState(target, rangeMock(() => Buffer.alloc(8)));
  assert.equal(missing.status.started, 1);
  assert.match(missing.settingsError, /Incomplete/);
+});
+
+test('spectrum pans horizontal pixel scrolls and leaves wheel zoom to Plotly',()=>{
+ let wheel,frame;
+ const moves=[];
+ const plot={
+  addEventListener(name,fn,options){assert.equal(name,'wheel');assert.equal(options.capture,true);wheel=fn;},
+  ownerDocument:{defaultView:{requestAnimationFrame(fn){frame=fn;}}},
+  getBoundingClientRect:()=>({left:0,top:0,width:300}),
+  _fullLayout:{xaxis:{_offset:50,_length:200,range:[10,20]},yaxis:{_offset:20,_length:100}}
+ };
+ enableSpectrumPan(plot,(fraction,range)=>moves.push([fraction,range]));
+ function scroll(extra){
+  let blocked=false;
+  wheel({clientX:100,clientY:60,deltaMode:0,deltaX:10,deltaY:1,
+   preventDefault(){blocked=true;},stopImmediatePropagation(){assert.ok(blocked);},...extra});
+  return blocked;
+ }
+ for(const event of [{deltaY:20},{deltaX:0,deltaY:-100},{deltaMode:1},{shiftKey:true},{ctrlKey:true},{clientX:10}])
+  assert.equal(scroll(event),false);
+ assert.equal(scroll({}),true);
+ assert.equal(scroll({}),true);
+ frame();
+ assert.equal(scroll({deltaX:-20}),true);
+ frame();
+ assert.deepEqual(moves,[[.1,[10,20]],[-.1,[10,20]]]);
+ for(const deltaY of [9,11,10,-12,15])assert.equal(scroll({deltaY}),true);
+ frame();
+ assert.deepEqual(moves.at(-1),[.25,[10,20]]);
+ assert.equal(scroll({deltaY:16}),false);
 });

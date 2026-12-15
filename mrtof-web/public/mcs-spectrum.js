@@ -192,6 +192,27 @@ function detachPlot(plot,path,name,title) {
  };
 }
 
+export function enableSpectrumPan(plot,pan) {
+ let pixels=0,scheduled=false;
+ plot.addEventListener?.('wheel',event=>{
+  // WheelEvent exposes scroll units and direction, but no device type.
+  if(event.defaultPrevented||event.deltaMode!==0||event.ctrlKey||event.shiftKey||event.altKey||event.metaKey||
+     // Favor pan near 45 degrees. Zoom only for clearly vertical motion.
+     !event.deltaX||Math.abs(event.deltaY)>1.5*Math.abs(event.deltaX)||plot._dragging||
+     rateContextRegion(plot,event)!=='plot')return;
+  const axis=plot._fullLayout.xaxis;
+  if(!axis.range||!(axis._length>0))return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if(!scheduled)plot.ownerDocument.defaultView.requestAnimationFrame(()=>{
+   const delta=pixels;
+   pixels=0;scheduled=false;
+   if(delta&&plot._fullLayout?.xaxis===axis)pan(delta/axis._length,axis.range);
+  });
+  scheduled=true;pixels+=event.deltaX;
+ },{capture:true,passive:false});
+}
+
 function enableZoomCancel(plot) {
  const doc=plot.ownerDocument;
  doc?.addEventListener('keydown',event=>{
@@ -301,10 +322,17 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   token = session.token;
   return token;
  }
- function rememberRange(next) {
+ let panTimer;
+ function rememberRange(next,panning=false) {
   if(sameRange(next,visibleRange))return;
   visibleRange=next;serverViewportPending=false;
-  if(!detachedSpectrum)void control({channel:Number(selector.value),range:next});
+  clearTimeout(panTimer);
+  if(detachedSpectrum)return;
+  const channel=Number(selector.value);
+  const save=()=>{if(visibleRange===next&&Number(selector.value)===channel)void control({channel,range:next});};
+  // Send one range update after momentum scrolling settles.
+  if(panning)panTimer=setTimeout(save,150);
+  else save();
  }
  const rangeChanged = event => {
   let next;
@@ -405,6 +433,12 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   } finally { drawingSpectrum = false;renderingRange=undefined; }
   if (!relayoutBound && typeof plot.on === 'function') {
    enableZoomCancel(plot);
+   enableSpectrumPan(plot,(fraction,axisRange)=>{
+    const [low,high]=visibleRange??axisRange;
+    const shift=fraction*(high-low);
+    rememberRange([low+shift,high+shift],true);
+    if(currentState)void drawSpectrum(currentState).catch(reportError);
+   });
    plot.on('plotly_relayout',rangeChanged);
    if(fitUI)plot.on('plotly_afterplot',fitUI.layoutPanel);
    relayoutBound = true;
@@ -578,7 +612,7 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
    if(currentState)void drawSpectrum(currentState).catch(reportError);
   },
   localRoi:detachedSpectrum,
-  onRoiChange:detachedSpectrum?undefined:roi=>void control({channel:Number(selector.value),roi}),
+  onRoiChange:detachedSpectrum?undefined:(roi,expandFrom)=>void control({channel:Number(selector.value),roi,expandFrom}),
   onDetach:detachPlot(plot,'/spectrum.html','mrtof-spectrum','Time-of-flight spectrum'),
   redraw:()=>currentState?drawSpectrum(currentState).catch(reportError):Promise.resolve(),
   requestFit:async input=>{
@@ -854,6 +888,7 @@ if (typeof document !== 'undefined') {
   detachedSpectrum,
   detachedRate,
   fitControls:document.getElementById('mcsFitPanel')?{
+   expandButton:document.getElementById('mcsExpandRoi'),
    menu:document.getElementById('mcsFitMenu'),clearButton:document.getElementById('mcsClearRoi'),clearFitButton:document.getElementById('mcsClearFit'),
    scaleButton:document.getElementById('mcsToggleSpectrumScale'),
    detachButton:document.getElementById('mcsDetachSpectrum'),
