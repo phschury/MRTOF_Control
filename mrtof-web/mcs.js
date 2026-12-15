@@ -170,13 +170,8 @@ export async function startMcsAcquisition(target, setup, {connect = net.createCo
  try {
   verifyMcsAcquisition(await readSettings(), setup);
  } catch (error) {
-  try {
-   await command('halt');
-   if (!await waitForRunning(false, 40)) throw Error('The MCS still reports an active acquisition.');
-  } catch (haltError) {
-   throw Error(error.message + '\nCould not confirm that the MCS halted. ' + haltError.message);
-  }
-  throw Error(error.message + '\nThe MCS acquisition was halted.');
+  // Start was confirmed. A failed or mismatched readback is diagnostic only.
+  return {readbackWarning:error.message};
  }
 }
 

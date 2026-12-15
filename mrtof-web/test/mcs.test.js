@@ -56,7 +56,7 @@ test('MCS writes list-header comments and verifies active settings after startin
  assert.equal(fullMemo.length,6);
  assert.ok(fullMemo.every(command=>command.split('=')[1].length===60));
  const requests=[];
- let running=false, mismatch=false, screenshotError=false;
+ let running=false, mismatch=false, screenshotError=false, shortRead=false;
  let activeFilename;
  let includeTagDimension=true;
  function connect({host,port}){
@@ -81,6 +81,7 @@ test('MCS writes list-header comments and verifies active settings after startin
     payload.writeUInt32LE(mismatch?1:2,192);
     payload.writeUInt32LE(mismatch?1:0,196);
     if(!mismatch)payload.write(running && activeFilename !== undefined ? activeFilename : setup.mpaPath,220,'ascii');
+    if(running&&shortRead)payload=payload.subarray(0,100);
    }else if(cmd.startsWith(':W:') && screenshotError){
     payload=Buffer.from('Error: screenshot failed');
    }else if(cmd==='halt'){
@@ -153,9 +154,10 @@ test('MCS writes list-header comments and verifies active settings after startin
  });
  requests.length=0;
  mismatch=true;
- await assert.rejects(startMcsAcquisition(target,setup,{
+ const {readbackWarning}=await startMcsAcquisition(target,setup,{
   connect,beforeStart:()=>requests.push('FPGA activated'),
- }),{message:[
+ });
+ assert.equal(readbackWarning,[
   'MCS readback does not match the requested acquisition settings.',
   'Histogram bins per TAG (requested 10000, read back 10101)',
   'Bin width (requested 3.2 ns, read back 6.4 ns)',
@@ -165,10 +167,19 @@ test('MCS writes list-header comments and verifies active settings after startin
   'Save mode (requested 2, read back 1)',
   'Auto-increment (requested 0, read back 1)',
   'Output filename (requested "'+setup.mpaPath+'", read back (empty))',
-  'The MCS acquisition was halted.',
- ].join('\n')});
- assert.deepEqual(requests.slice(-6),['FPGA activated','start',':2:0',':T:0:','halt',':2:0']);
- assert.equal(running,false);
+ ].join('\n'));
+ assert.deepEqual(requests.slice(-4),['FPGA activated','start',':2:0',':T:0:']);
+ assert.ok(!requests.includes('halt'));
+ assert.equal(running,true);
+
+ requests.length=0;
+ mismatch=false;
+ shortRead=true;
+ const restarted=await startMcsAcquisition(target,setup,{connect});
+ assert.match(restarted.readbackWarning,/Incomplete MCS readback/);
+ assert.equal(requests.filter(cmd=>cmd==='halt').length,1);
+ assert.ok(requests.indexOf('halt')<requests.indexOf('start'));
+ assert.equal(running,true);
 });
 
 test('TVread4 H sends interval endpoints and decodes split float replies', async () => {
@@ -359,6 +370,7 @@ test('MCS route uses saved settings, needs a token, and is isolated in simulatio
    mcsStarter:async (target,setup,{beforeStart})=>{
     await beforeStart?.();
     starts.push({target,setup});
+    if(starts.length===1)return {readbackWarning:"Settings unavailable"};
    },
    mcsStopper:async (target,fallback)=>{
     stops.push({target,fallback});
@@ -374,6 +386,7 @@ test('MCS route uses saved settings, needs a token, and is isolated in simulatio
   const started=await request(live,'/api/mcs/start',token,{exec:true,setup});
   assert.equal(started.status,200);
   assert.equal(JSON.parse(started.body).listPath,setup.folder+setup.filename+'.lst');
+  assert.equal(JSON.parse(started.body).readbackWarning,'Settings unavailable');
   assert.deepEqual(starts,[{target:{ip:'192.0.2.100',port:6342},setup:prepareMcsAcquisition(setup)}]);
   const {parameters}=JSON.parse((await request(live,'/seed.json')).body);
   const timing={ip:'192.0.2.101',port:4001,parameters:{

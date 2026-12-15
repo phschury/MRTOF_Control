@@ -549,7 +549,14 @@ start.addEventListener('click', async () => {
     try {
       const setup = { ...mcsAcquisitionSetup(settings, values), run: settings.run };
       result = await requestMcsAcquisition(setup, settings, tags, snapshot);
-      runStatus.textContent = 'MCS acquisition started. Expected list file: ' + result.listPath;
+      if (result.readbackWarning) {
+        const warning = document.createElement('strong');
+        warning.className = 'daq-warning';
+        warning.textContent = 'MCS started. Check the active settings. Node did not send Halt.\n' + result.readbackWarning;
+        runStatus.replaceChildren(warning);
+      } else {
+        runStatus.textContent = 'MCS acquisition started. Expected list file: ' + result.listPath;
+      }
     } catch (error) {
       result = error.diagnostic ?? {};
       runStatus.textContent = error.message;

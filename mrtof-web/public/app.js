@@ -13,9 +13,10 @@ const controlClient=Array.from(crypto.getRandomValues(new Uint32Array(4))).join(
 const pages=[...document.querySelectorAll('[data-page]')];
 const tabs=[...document.querySelectorAll('.system-tabs a')];
 
+const defaultPage=pages.find(section=>!section.hidden);
 function showPage(){
  const requested=location.hash.slice(1);
- const page=pages.find(section=>section.dataset.page===requested)??pages.at(-1);
+ const page=pages.find(section=>section.dataset.page===requested)??defaultPage;
  const pageWasHidden=page.hidden;
  const timingWasHidden=page.dataset.page==='timing-controls'&&pageWasHidden;
  for(const section of pages)section.hidden=section!==page;

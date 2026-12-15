@@ -503,8 +503,9 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
         const outcome=await prepareRunPanel(settings,setup.listPath,b.panelPng);
         publishControl('panel-png:status',outcome);
        };
-       await mcsStarter(target,setup,{afterStop,beforeStart});
+       const started=await mcsStarter(target,setup,{afterStop,beforeStart});
        result={listPath:setup.listPath};
+       if(started?.readbackWarning)result.readbackWarning=started.readbackWarning;
       }catch(error){
        result={error:error.message};
       }
