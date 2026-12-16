@@ -10,8 +10,9 @@ export function fitTrace(result) {
   hovertemplate:'Fit: %{x:.6f} µs<br>%{y:.3f} counts<extra></extra>'};
 }
 
-const sourceKey=state=>JSON.stringify([state.target,state.channel,state.spectrum?.firstBinTimeNs,
+const geometryKey=state=>JSON.stringify([state.target,state.spectrum?.firstBinTimeNs,
  state.spectrum?.binWidthNs,state.spectrum?.numberOfBins]);
+const sourceKey=state=>JSON.stringify([geometryKey(state),state.channel]);
 const readKey=state=>JSON.stringify([sourceKey(state),state.spectrum?.readAt]);
 
 // Convert only events in the actual plot area (not axes/toolbar) to data.
@@ -68,7 +69,7 @@ export function fitMetricText(result) {
 
 export function createMcsFitUI({plot,menu,expandButton,clearButton,clearFitButton,fitButton,panel,closePanelButton,handle,refitButton,
  panelStatus,metricList,metricFields,redraw,requestFit,onRoiChange=()=>{},localRoi=false,detachButton,onDetach,
- scaleButton,getScale,onToggleScale}) {
+ prepareMenu,modeButton,getMode,onToggleMode,scaleButton,getScale,onToggleScale}) {
  let state,roi=null,result=null,fitReadKey=null,drag=null,revision=0,serial=0,pending=false,fitError='';
  let panelPosition=null,panelDrag=null,panelDismissed=false;
  const doc=plot.ownerDocument;
@@ -173,7 +174,8 @@ export function createMcsFitUI({plot,menu,expandButton,clearButton,clearFitButto
    Number.isFinite(state.spectrum?.runtimeMs)&&next.spectrum.runtimeMs<state.spectrum.runtimeMs;
   // Only the main plot follows the server's monitoring ROI.
   const hasServerRoi=!localRoi&&Object.hasOwn(next,'roi');
-  const nextRoi=hasServerRoi?(next.roi??null):changedSource?null:roi;
+  const changedGeometry=state&&geometryKey(next)!==geometryKey(state);
+  const nextRoi=hasServerRoi?(next.roi??null):changedGeometry?null:roi;
   const roiChanged=JSON.stringify(nextRoi)!==JSON.stringify(roi);
   if(changedSource||newRun||roiChanged||(!next.spectrum&&state?.spectrum)) {
    cancelExpansion();
@@ -184,9 +186,11 @@ export function createMcsFitUI({plot,menu,expandButton,clearButton,clearFitButto
   renderPanel();
  }
  function openMenu(x,y) {
+  prepareMenu?.(x,y);
   cancelExpansion();
   if(expandButton)expandButton.disabled=!roi||!state?.spectrum;
   const bounds=menu.parentElement.getBoundingClientRect();
+  if(modeButton)modeButton.textContent=getMode()==='markers'?'Line mode':'Point mode';
   if(scaleButton)scaleButton.textContent=getScale()==='log'?'Linear scale':'Log scale';
   clearButton.disabled=!roi;
   clearFitButton.hidden=!result;
@@ -218,7 +222,9 @@ export function createMcsFitUI({plot,menu,expandButton,clearButton,clearFitButto
  }
  plot.addEventListener('pointerdown',event=>{
   // The Analyzer uses Ctrl+left drag even on macOS.
-  if(drag||(!event.ctrlKey&&!expandHint)||event.button!==0||!state?.spectrum)return;
+  // Simulated scans use the shared ROI even without a hardware histogram.
+  const simulatedMain=!localRoi&&state?.mode==='simulation';
+  if(drag||(!event.ctrlKey&&!expandHint)||event.button!==0||(!state?.spectrum&&!simulatedMain))return;
   const p=plotPosition(plot,event);
   if(!p)return;
   stop(event);closeMenu();
@@ -272,11 +278,13 @@ export function createMcsFitUI({plot,menu,expandButton,clearButton,clearFitButto
  clearButton.addEventListener('click',clear);
  clearFitButton.addEventListener('click',clearFit);
  detachButton?.addEventListener('click',()=>{closeMenu();onDetach();});
- scaleButton?.addEventListener('click',()=>{
-  closeMenu();
-  plot.focus();
-  onToggleScale();
- });
+ for(const [button,toggle] of [[scaleButton,onToggleScale],[modeButton,onToggleMode]]){
+  button?.addEventListener('click',()=>{
+   closeMenu();
+   plot.focus();
+   toggle();
+  });
+ }
  closePanelButton.addEventListener('click',()=>{
   panelDismissed=true;
   renderPanel();

@@ -1198,6 +1198,291 @@ export function initializeTrapDacReadback(panel) {
   readOnFirstOpen();
 }
 
+export function scanParameters(type, selection) {
+  if (type === 'dc') {
+    return trapDacRows.filter(row => row.fields[selection]).map(row => ({
+      id: row.fields[selection], label: row.trapName + ' · ' + row.electrode, unit: 'V',
+    }));
+  }
+  const trap = selection;
+  return [
+    {id: trap + '-frequency', label: 'Frequency', unit: 'MHz'},
+    {id: trap + '-v-afg', label: 'Amplitude', unit: 'Vpp'},
+    ...(trap === 'flat' ? [{id: 'flat-phase', label: 'Phase', unit: '°'}] : []),
+  ];
+}
+
+export function scanBounds(id, preferences, frequency) {
+  if (id.endsWith('-v-afg')) {
+    const max = Number(preferences[id.split('-')[0] + 'AfgMaxVpp']);
+    return Number.isFinite(max) && max >= 0.01 ? {min: 0.01, max}
+      : {error: 'Save an AFG maximum of at least 0.01 Vpp for this trap in Preferences.'};
+  }
+  if (id.endsWith('-frequency')) {
+    if (!Number.isFinite(frequency) || frequency < 0) {
+      return {error: 'Enter or read the initial RF frequency for this trap above.'};
+    }
+    // Remove binary rounding noise at the inclusive 100 kHz boundaries.
+    return {min: Math.max(0, Number((frequency - 0.1).toPrecision(15))),
+            max: Number((frequency + 0.1).toPrecision(15))};
+  }
+  if (id === 'flat-phase') return {min: -359, max: 359};
+  const max = {'100V': 50, '140V': 70, '200V': 100, '350V': 175}[preferences.dacVersion];
+  return max ? {min: -max, max} : {error: 'Select the 16-ch DAC version in Preferences.'};
+}
+
+function commitScanInput(input) {
+  const value = parseTrapVoltageText(input.value);
+  if (!Number.isFinite(value)) input.value = '';
+  else if (input.min !== '' && value < Number(input.min)) input.value = input.min;
+  else if (input.max !== '' && value > Number(input.max)) input.value = input.max;
+  else input.value = input.value.trim();
+}
+
+export function bindScanInput(input, onCommit) {
+  const commit = () => {
+    commitScanInput(input);
+    onCommit?.();
+  };
+  input.addEventListener('blur', commit);
+  input.addEventListener('change', commit);
+  bindTrapKeys(input, commit, (text, caret, direction) => {
+    const next = stepTrapVoltageText(text, caret, direction);
+    const value = Number(next.value);
+    if ((input.min !== '' && value < Number(input.min)) ||
+        (input.max !== '' && value > Number(input.max))) {
+      if (text !== '') return {value: text, caret};
+      const boundary = value < Number(input.min) ? input.min : input.max;
+      return {value: boundary, caret: boundary.length};
+    }
+    return next;
+  });
+}
+
+const scanMetrics = {
+  Rate: 'events/s', 'ToF center': 'µs', FWHM: 'ns', Skewness: '%', Temperature: '°C',
+};
+
+const scanCaptions = new Map();
+for (const [phase, state] of trapDacPhases) {
+  for (const row of trapDacRows) {
+    if (!row.fields[phase]) continue;
+    const prefix = row.trap === 'flat' ? '' : row.trapName + ' ';
+    scanCaptions.set(row.fields[phase], prefix + row.electrode + ' ' + state);
+  }
+}
+for (const [trap, name] of Object.entries(trapNames)) {
+  for (const field of scanParameters('rf', trap)) scanCaptions.set(field.id, name + ' ' + field.label);
+}
+
+export function scanPlotLayout(left, right, parameterId, unit, lower, upper, position) {
+  const running = Number.isFinite(position);
+  const hasRange = Number.isFinite(lower) && Number.isFinite(upper) && lower < upper;
+  const axis = (metric, color) => ({
+    title: {text: metric + ' [' + scanMetrics[metric] + ']'},
+    color, visible: true, showticklabels: false, zeroline: false, showgrid: false,
+  });
+  return {
+    margin: {l: 48, r: 48, t: 16, b: 52}, showlegend: false,
+    xaxis: {title: {text: scanCaptions.get(parameterId) + ' [' + unit + ']'}, visible: true, nticks: 5,
+      showticklabels: hasRange, range: hasRange ? [lower, upper] : [0, 1]},
+    yaxis: axis(left, '#14745f'),
+    yaxis2: {...axis(right, '#a95012'), overlaying: 'y', side: 'right'},
+    plot_bgcolor: '#f8fafc',
+    shapes: running ? [{
+      type: 'line', xref: 'x', x0: position, x1: position, yref: 'paper', y0: 0, y1: 1,
+      line: {color: '#245b9c', width: 3, dash: 'dash'},
+    }] : [],
+    annotations: running ? [] : [{xref: 'paper', yref: 'paper', x: 0.5, y: 0.5,
+      text: 'No scan data yet', showarrow: false, font: {color: '#64748b'}}],
+  };
+}
+
+function initializeScanPlot(settings, parameter, endpoints) {
+  const plot = settings.querySelector('#scanPlot');
+  const left = settings.querySelector('#scanLeft');
+  const right = settings.querySelector('#scanRight');
+  for (const select of [left, right]) {
+    select.replaceChildren(...Object.keys(scanMetrics).map(name => new Option(name, name)));
+    select.value = select === left ? 'Rate' : 'FWHM';
+    select.addEventListener('change', updateAxes);
+  }
+
+  const columns = {Rate:'rate_Hz','ToF center':'center_us',FWHM:'FWHM_ns',Skewness:'skewness_percent',Temperature:'temperature_C'};
+  let active;
+  function draw() {
+    if (!plot.clientWidth) return;
+    const unit = active?.unit ?? parameter.selectedOptions[0].dataset.unit;
+    const [lower, upper] = active ? [active.lower, active.upper]
+      : Array.from(endpoints, input => parseTrapVoltageText(input.value));
+    const layout = scanPlotLayout(left.value, right.value, active?.parameter ?? parameter.value,
+      unit, lower, upper, active?.running ? active.value : null);
+    plot.setAttribute('aria-label', layout.xaxis.title.text + ', left ' + left.value +
+      ', right ' + right.value + (active?.running ? '. Current value ' + active.value :
+        active?.rows?.length ? '. Completed points ' + active.rows.length : '. No scan data yet.'));
+    const rows = active?.rows ?? [];
+    if (rows.length) {
+      layout.annotations = [];
+      layout.yaxis.showticklabels = layout.yaxis2.showticklabels = true;
+      layout.yaxis.automargin = layout.yaxis2.automargin = true;
+    }
+    const traces = [left,right].map((select,i) => {
+      const key = columns[select.value];
+      return {type:'scatter',mode:'lines+markers',name:select.value,yaxis:i?'y2':'y',
+        line:{color:i?layout.yaxis2.color:layout.yaxis.color},
+        x:rows.map(row=>row.value),y:rows.map(row=>row[key]??null),
+        error_y:{type:'data',array:rows.map(row=>row[key+'_uncertainty']??null),visible:true}};
+    });
+    layout.width = plot.clientWidth;
+    layout.height = plot.clientHeight;
+    window.Plotly.react(plot, traces, layout, {staticPlot: true});
+  }
+
+  function updateAxes() {
+    for (const option of left.options) option.disabled = option.value === right.value;
+    for (const option of right.options) option.disabled = option.value === left.value;
+    draw();
+  }
+  updateAxes();
+  new ResizeObserver(draw).observe(plot);
+  return {draw, reset() { if (!active?.running) active = null; }, setProgress(state) {
+    active = state.running || state.rows?.length ? state : null;
+    draw();
+  }};
+}
+
+export function scanFolderDefault(path, platform) {
+  const folder = platform === 'win32' ? path : path.replace(/^[a-z]:/i, '').replaceAll('\\', '/');
+  return folder.replace(/([\\/])runs\1$/, '$1scans$1');
+}
+
+export function scanFilenameDefault(label, timeZone, now = new Date()) {
+  const time = now.toLocaleTimeString('en-GB', {
+    timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).replaceAll(':', '');
+  return time + '_' + label.replace(/[^a-z0-9]+/gi, '_');
+}
+
+export function initializeTrapScans(panel) {
+  const button = panel.querySelector('#trapParameterScans');
+  const settings = panel.querySelector('#trapScanSettings');
+  const state = settings.querySelector('#scanState');
+  const trap = settings.querySelector('#scanTrap');
+  const parameter = settings.querySelector('#scanParameter');
+  const range = settings.querySelectorAll('#scanLower, #scanUpper, #scanStep');
+  const folder = settings.querySelector('#scanFolder');
+  const filename = settings.querySelector('#scanFilename');
+  let timeZone;
+  function refreshFilename() {
+    if (filename.value && filename.value !== filename.defaultValue) return;
+    filename.value = filename.defaultValue = scanFilenameDefault(parameter.selectedOptions[0].text, timeZone);
+  }
+  state.replaceChildren(...trapDacPhases.map(([id, label]) => new Option(label, id)));
+
+  const endpoints = settings.querySelectorAll('#scanLower, #scanUpper');
+  const {draw: drawPlot, reset, setProgress} = initializeScanPlot(settings, parameter, endpoints);
+  const note = settings.querySelector('#scanBounds');
+  let preferences = {};
+  let initialFrequency;
+
+  for (const input of endpoints) {
+    bindScanInput(input, drawPlot);
+    input.addEventListener('input', () => { reset(); drawPlot(); });
+  }
+  bindScanInput(settings.querySelector('#scanStep'));
+  bindScanInput(settings.querySelector('#scanTime'));
+  bindScanInput(settings.querySelector('#scanSettling'));
+
+  function updateBounds() {
+    const id = parameter.value;
+    if (id.endsWith('-frequency') && !Number.isFinite(initialFrequency)) {
+      initialFrequency = afgDecimalValue(document.getElementById(id).value);
+    }
+    const {min, max, error} = scanBounds(id, preferences, initialFrequency);
+    const unit = parameter.selectedOptions[0].dataset.unit;
+    note.textContent = error || 'Allowed range: ' + min + ' to ' + max + ' ' + unit;
+    for (const input of endpoints) {
+      input.disabled = Boolean(error);
+      input.min = error ? '' : String(min);
+      input.max = error ? '' : String(max);
+      if (error) input.value = '';
+      else commitScanInput(input);
+    }
+    drawPlot();
+  }
+
+  function updateRange() {
+    reset();
+    const unit = parameter.selectedOptions[0].dataset.unit;
+    for (const input of range) {
+      input.previousElementSibling.textContent = '(' + unit + ')';
+      input.value = '';
+    }
+    refreshFilename();
+    initialFrequency = undefined;
+    updateBounds();
+  }
+
+  function updateParameters() {
+    const type = settings.querySelector('input:checked').value;
+    state.parentElement.hidden = type !== 'dc';
+    trap.parentElement.hidden = type !== 'rf';
+    const selection = type === 'dc' ? state.value : trap.value;
+    parameter.replaceChildren(...scanParameters(type, selection).map(({id, label, unit}) => {
+      const option = new Option(label, id);
+      option.dataset.unit = unit;
+      return option;
+    }));
+    updateRange();
+  }
+
+  button.addEventListener('click', () => {
+    settings.hidden = !settings.hidden;
+    button.setAttribute('aria-expanded', String(!settings.hidden));
+    if (!settings.hidden) {
+      refreshFilename();
+      settings.scrollIntoView({block: 'start'});
+    }
+  });
+  settings.querySelector('.scan-type').addEventListener('change', updateParameters);
+  state.addEventListener('change', updateParameters);
+  trap.addEventListener('change', updateParameters);
+  parameter.addEventListener('change', updateRange);
+  updateParameters();
+  return {
+    setProgress,
+    setTimeZone(zone) {
+      timeZone = zone;
+      refreshFilename();
+    },
+    setFolder(path, platform) {
+      if (!folder.value || folder.value === folder.defaultValue) {
+        folder.value = folder.defaultValue = scanFolderDefault(path, platform);
+      }
+    },
+    configuration(simulation) {
+      refreshFilename();
+      const type = settings.querySelector('input:checked').value;
+      const [lower, upper, step, seconds, settling] = Array.from(settings.querySelectorAll('.scan-range input'),
+        input => parseTrapVoltageText(input.value));
+      return {type, selection: type === 'dc' ? state.value : trap.value,
+        parameter: parameter.value, initialFrequency, lower, upper, step, seconds, settling,
+        simulatedOriginal:simulation?parseTrapVoltageText(document.getElementById(parameter.value).value):undefined,
+        folder:folder.value, defaultFolder:folder.value===folder.defaultValue, filename:filename.value};
+    },
+    setPreferences(values) {
+      const keys = ['IP', 'Channel', 'Model'].map(key => trap.value + 'Afg' + key);
+      const changed = keys.some(key => preferences[key] !== values[key]);
+      preferences = values;
+      if (changed && parameter.value.endsWith('-frequency')) updateRange();
+      else updateBounds();
+    },
+    frequencyReady() {
+      if (parameter.value.endsWith('-frequency') && !Number.isFinite(initialFrequency)) updateBounds();
+    },
+  };
+}
+
 if (typeof document !== 'undefined') {
   const panel = document.querySelector('[data-page="trap-voltages"]');
   if (panel) {

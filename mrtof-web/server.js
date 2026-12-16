@@ -1,3 +1,5 @@
+import {liveScanDevices,simulatedScanDevices} from './scan-devices.js';
+import {createScanner,scanPlan} from './parameter-scan.js';
 import {afgConfiguration} from './public/afg-status.js';
 import {afgModel,afgTraps,allowedAmplitude,limitFields,readAfg,writeAfgPhase,validLimit} from './afg.js';
 import http from 'node:http';
@@ -13,9 +15,9 @@ import {join} from 'node:path';
 import {browseDataDirectories,verifyDataDirectory} from './data-server-storage.js';
 import {connectNas,nasAdminRequest} from './connect-nas.js';
 import {calculate} from './public/calculator.js';
-import {lookupIon,parseNubase} from './public/acquisition.js';
+import {lookupIon,parseNubase,tagIonRoles} from './public/acquisition.js';
 import {acquisitionNumberRules,timingReferenceNumberRules,validAcquisitionNumber} from './public/acquisition-numbers.js';
-import {durationsFromTicks,roundTimingInput} from './public/durations.js';
+import {fpgaEjectionTimes,durationsFromTicks,roundTimingInput} from './public/durations.js';
 import {chartFromReadback} from './public/readback.js';
 import {previewBN2VetoRegisters} from './bn2-veto.js';
 import {createTrapPresetStore} from './trap-presets.js';
@@ -76,7 +78,7 @@ function migrateParameters(input){
  };
 }
 
-export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgPhase,logTemperatures=false,logMcs=false,transport=exchange,trapDacReader=readTrapDacSnapshot,trapDacWriter=writeAndReadTrapDacChannel,mcsReader=readMcsSpectrum,mcsStarter=startMcsAcquisition,mcsStopper=stopMcsAcquisition,nasAdminPort=0,nasConnector=connectNas,settingsFile=new URL('./settings.json',import.meta.url),trapPresetsFile=new URL('./trap-presets.json',import.meta.url),mrtofPresetsFile=new URL('./mrtof-presets.json',import.meta.url),host='127.0.0.1'}={}) {
+export function createApp({live=false,scanDevices,scanOptions,afgReader=readAfg,afgPhaseWriter=writeAfgPhase,logTemperatures=false,logMcs=false,transport=exchange,trapDacReader=readTrapDacSnapshot,trapDacWriter=writeAndReadTrapDacChannel,mcsReader=(target,channel)=>readMcsSpectrum(target,channel,{includeBoth:true}),mcsStarter=startMcsAcquisition,mcsStopper=stopMcsAcquisition,nasAdminPort=0,nasConnector=connectNas,settingsFile=new URL('./settings.json',import.meta.url),trapPresetsFile=new URL('./trap-presets.json',import.meta.url),mrtofPresetsFile=new URL('./mrtof-presets.json',import.meta.url),host='127.0.0.1'}={}) {
  const trapPresets=createTrapPresetStore(trapPresetsFile);
  const mrtofPresets=createTrapPresetStore(mrtofPresetsFile,{
   validate:input=>validateTrapPreset(input,{fieldIds:kekVoltageFieldIds}),
@@ -222,6 +224,21 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
   await temperaturePoll;
  }
  const run=async(target,commands)=>live?transport(target,commands):commands.map(c=>{const a=parseInt(c.slice(1,3),16),old=memory.get(a)||0;if(c[0]==='W')memory.set(a,parseInt(c.slice(3,7),16));return old;});
+ // A staged register read cannot identify the active outputs. Use only
+ // verified timings for which this server sent the activation command.
+ let lastActivation=null;
+ function mcsEjectionTimes(){
+  if(!lastActivation)return null;
+  const {target,times}=lastActivation;
+  const prefs=settings.devicePreferences;
+  if(prefs?.ip&&(prefs.ip!==target.ip||Number(prefs.port||4001)!==target.port))return null;
+  return times;
+ }
+ async function activateTiming(target,ticks){
+  lastActivation=null;
+  await run(target,['Z00\r\n']);
+  lastActivation={target,times:fpgaEjectionTimes(ticks)};
+ }
  const writeTimingWords=(target,words)=>run(target,words.map(w=>`W${hex(w.address,2)}${hex(w.value,4)}\r\n`));
  async function verifyTimingWords(target,words){
   const values=await run(target,words.map(w=>`R${hex(w.address,2)}\r\n`));
@@ -229,9 +246,11 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
   if(mismatch)throw Error(`FPGA readback differs at register ${hex(mismatch.address,2)}.`);
  }
  let timingReferenceMasses;
+ async function referenceMasses(){
+  return timingReferenceMasses??=parseNubase(await readFile(new URL('./public/nubase_4.mas20.txt',import.meta.url),'utf8'));
+ }
  async function validateAcquisitionIon(ion,charge=1){
-  timingReferenceMasses??=parseNubase(await readFile(new URL('./public/nubase_4.mas20.txt',import.meta.url),'utf8'));
-  lookupIon(timingReferenceMasses,ion,charge);
+  lookupIon(await referenceMasses(),ion,charge);
  }
  const acquisitionClients=new Set();
  const controlClients=new Set(),controlUpdates=new Map();
@@ -271,7 +290,7 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
   return snapshot;
  }
  function pollAfgs(){
-  if(phaseWriting)return;
+  if(phaseWriting||scan.state().running)return;
   const prefs=settings.devicePreferences??{};
   const configuration=afgConfiguration(prefs);
   if(afgPending?.configuration===configuration)return afgPending.promise;
@@ -297,7 +316,11 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
   }
   if(client)client.write(message);
  }
+ const scan=createScanner(state=>publishControl('scan',state),scanOptions);
+ let pendingChanges=0;
+ const scanReadOnly=new Set(['/api/mcs/fit','/api/mcs/header-preview','/api/mcs/state','/api/mcs/plot-png','/api/timing-preview']);
  const server=http.createServer(async(req,res)=>{
+  let changing=false;
   const reply=(status,data)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
   try {
    const requestHost=(req.headers.host||'').toLowerCase().replace(/:\d+$/,'');
@@ -336,7 +359,9 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
      });
     }
     if(req.url==='/api/session')return reply(200,{
-     token,mode:live?'LIVE HARDWARE':'SIMULATION',devicePreferences:settings.devicePreferences??null,
+     token,scan:scan.state(),nodePlatform:process.platform,nodeTimeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,
+     mode:live?'LIVE HARDWARE':'SIMULATION',devicePreferences:settings.devicePreferences??null,
+     mcsEjectionTimes:mcsEjectionTimes(),
      timingReference:settings.timingReference??null,
      scaledTimingWarning:settings.scaledTimingWarning===true,
      acquisitionDefaults:{...settings.acquisitionDefaults,
@@ -344,6 +369,10 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
      dataServerMountPoint:settings.dataServerMountPoint??'',
      nasConnectAvailable:nasAdminRequest(req,nasAdminPort),
     });
+    if(req.url==='/api/mcs/roi-rates'){
+     if(req.headers['x-mrtof-token']!==token)return reply(403,{error:'Invalid session token'});
+     return reply(200,mcsMonitor.rateSnapshot(req.headers['x-mrtof-rate-version']));
+    }
     if(req.url==='/api/mcs/spectrum'||req.url.startsWith('/api/mcs/spectrum?')){
      if(req.headers['x-mrtof-token']!==token)return reply(403,{error:'Invalid session token'});
      return reply(200,mcsMonitor.snapshot());
@@ -368,16 +397,41 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
      const start=query.get('target')===key&&Number.isSafeInteger(offset)&&offset>=0&&offset<=samples.length ? offset : 0;
      return reply(200,{target:key,start,next:samples.length,samples:samples.slice(start),error:state?.error,simulation:!live});
     }
-    const files={'/':'index.html','/afg-status.js':'afg-status.js','/rate-meter.html':'rate-meter.html','/spectrum.html':'spectrum.html','/trap-voltages.js':'trap-voltages.js','/mrtof-voltages.js':'mrtof-voltages.js','/mrtof-voltages.css':'mrtof-voltages.css','/trap-assembly.png':'trap-assembly.png','/mrtof-electrodes.png':'mrtof-electrodes.png','/mrtof-hv-panel.png':'mrtof-hv-panel.png','/durations.js':'durations.js','/readback.js':'readback.js','/timing-plot.js':'timing-plot.js','/timing-table.js':'timing-table.js','/vendor/plotly/plotly-basic.min.js':'vendor/plotly/plotly-basic.min.js','/calculator.js':'calculator.js','/app.js':'app.js','/style.css':'style.css','/seed.json':'seed.json','/acquisition-png.js':'acquisition-png.js','/acquisition-panel.js':'acquisition-panel.js','/mcs-spectrum.js':'mcs-spectrum.js','/mcs-fit-ui.js':'mcs-fit-ui.js','/device-preferences.js':'device-preferences.js','/acquisition.js':'acquisition.js','/acquisition-numbers.js':'acquisition-numbers.js','/nubase_4.mas20.txt':'nubase_4.mas20.txt'};
+    const files={'/roi-rates.html':'roi-rates.html','/roi-rates.js':'roi-rates.js','/':'index.html','/afg-status.js':'afg-status.js','/rate-meter.html':'rate-meter.html','/spectrum.html':'spectrum.html','/trap-voltages.js':'trap-voltages.js','/mrtof-voltages.js':'mrtof-voltages.js','/mrtof-voltages.css':'mrtof-voltages.css','/trap-assembly.png':'trap-assembly.png','/mrtof-electrodes.png':'mrtof-electrodes.png','/mrtof-hv-panel.png':'mrtof-hv-panel.png','/durations.js':'durations.js','/readback.js':'readback.js','/timing-plot.js':'timing-plot.js','/timing-table.js':'timing-table.js','/vendor/plotly/plotly-basic.min.js':'vendor/plotly/plotly-basic.min.js','/calculator.js':'calculator.js','/app.js':'app.js','/style.css':'style.css','/seed.json':'seed.json','/acquisition-png.js':'acquisition-png.js','/acquisition-panel.js':'acquisition-panel.js','/mcs-spectrum.js':'mcs-spectrum.js','/mcs-fit-ui.js':'mcs-fit-ui.js','/device-preferences.js':'device-preferences.js','/acquisition.js':'acquisition.js','/acquisition-numbers.js':'acquisition-numbers.js','/nubase_4.mas20.txt':'nubase_4.mas20.txt'};
     if(!files[req.url])return reply(404,{error:'Not found'});
     const data=await readFile(new URL('./public/'+files[req.url],import.meta.url));res.writeHead(200,{'Content-Type':req.url.endsWith('.js')?'text/javascript':req.url.endsWith('.css')?'text/css':req.url.endsWith('.json')?'application/json':req.url.endsWith('.png')?'image/png':req.url.endsWith('.txt')?'text/plain; charset=utf-8':'text/html','Content-Security-Policy':"default-src 'self'; img-src 'self' data: blob:; style-src 'self'; style-src-elem 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",'Cache-Control':'no-store'});return res.end(data);
    }
    const presetPath=req.url?.replace(/\/(load|delete)$/, '');
    const presetStore=presetRoutes.get(presetPath);
-   if(req.method!=='POST'||(!presetStore&&!['/api/acquisition/default','/api/mcs/spectrum','/api/mcs/fit','/api/mcs/header-preview','/api/mcs/state','/api/mcs/start','/api/mcs/stop','/api/mcs/plot-png','/api/data-server-mount','/api/connect-nas','/api/afg/read','/api/afg/phase','/api/trap-dac/read','/api/trap-dac/write','/api/trap-dac/write-all','/api/trap-dac-connections','/api/device-preferences','/api/timing-reference','/api/hv/calibration','/api/hv/write','/api/hv/read','/api/stage','/api/read','/api/activate','/api/calculate','/api/timing-preview','/api/save','/api/timing-default','/api/rf-wait'].includes(req.url)))return reply(404,{error:'Not found'});
+   if(req.method!=='POST'||(!presetStore&&!['/api/scan/start','/api/scan/stop','/api/acquisition/default','/api/mcs/spectrum','/api/mcs/fit','/api/mcs/header-preview','/api/mcs/state','/api/mcs/start','/api/mcs/stop','/api/mcs/plot-png','/api/data-server-mount','/api/connect-nas','/api/afg/read','/api/afg/phase','/api/trap-dac/read','/api/trap-dac/write','/api/trap-dac/write-all','/api/trap-dac-connections','/api/device-preferences','/api/timing-reference','/api/hv/calibration','/api/hv/write','/api/hv/read','/api/stage','/api/read','/api/activate','/api/calculate','/api/timing-preview','/api/save','/api/timing-default','/api/rf-wait'].includes(req.url)))return reply(404,{error:'Not found'});
    if(req.headers['x-mrtof-token']!==token||!req.headers['content-type']?.startsWith('application/json'))return reply(403,{error:'Invalid session token or content type. Refresh this page if the server was restarted.'});
    const requestLimit=['/api/mcs/plot-png','/api/mcs/start'].includes(req.url)?12*1024*1024:20000;
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>requestLimit)throw Error('Request too large');}const b=JSON.parse(raw);
+   if(req.url==='/api/scan/start'||req.url==='/api/scan/stop'){
+    if(req.url==='/api/scan/stop'){
+     if(!scan.state().running||b?.id!==scan.state().id)return reply(409,{error:'This scan is no longer running.'});
+     return reply(200,await scan.stop());
+    }
+    if(scan.state().running||pendingChanges||busy||afgPending)return reply(409,{error:'A scan or control change is already in progress.'});
+    const {roi,channel}=mcsMonitor.snapshot();
+    if(!roi)return reply(409,{
+     code:'SCAN_ROI_REQUIRED',
+     error:'Ctrl-drag on the fixed Time-of-flight spectrum to set an ROI, then press Start Scan again.',
+    });
+    const prefs=settings.devicePreferences??{};
+    const plan={...scanPlan(b,prefs),roi,channel,mode:live?'LIVE':'SIMULATION'};
+    if(live&&b.live!==true)return reply(409,{error:'Explicit live scan request required.'});
+    const devices=scanDevices?scanDevices(b,plan):live?liveScanDevices(b,plan,{
+     prefs,target:configuredMcsTarget(),trapSource:configuredTrapDacRead,dacWriter:trapDacWriter,
+     readRf:async()=> (await readAfgs(prefs,afgConfiguration(prefs))).readings,
+    }):simulatedScanDevices(b,plan);
+    return reply(200,scan.start(b,settings,plan,devices));
+   }
+   if(!scanReadOnly.has(req.url)){
+    if(scan.state().running)return reply(409,{error:'Stop the parameter scan before changing settings or acquisition.'});
+    changing=true;
+    pendingChanges++;
+   }
    const origin=req.headers['x-mrtof-client'];
    const publish=(key,value)=>publishControl(key,value,origin);
    const publishTiming=()=>publish('timing',{...preview(parameters),timingDefaults:timingDefaults()});
@@ -446,7 +500,16 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
     return reply(201,{path});
    }
    if(req.url==='/api/mcs/spectrum'){
-    const state=mcsMonitor.select(b);
+    let calibration;
+    if(b?.rateRoi?.action==='add'&&b.rateRoi.role!==undefined){
+     const roles=tagIonRoles(settings.acquisitionDefaults?.tag0Role);
+     if(![0,1].includes(b.rateRoi.tag)||roles[b.rateRoi.tag]!==b.rateRoi.role)
+      throw Error('The acquisition TAG assignment changed. Try Make ROI again.');
+    }
+    if(b?.rateRoi?.action==='recenter'){
+     calibration={masses:await referenceMasses(),mcsEjectionTimes:mcsEjectionTimes(),timingReference:settings.timingReference,acquisitionDefaults:settings.acquisitionDefaults};
+    }
+    const state=mcsMonitor.select(b,calibration);
     publish('mcs',state.version);
     return reply(200,state);
    }
@@ -477,7 +540,8 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
     let beforeStart;
     if(starting&&b.timing!==undefined){
      const fpga=config(b.timing);
-     const words=compile(preview(b.timing.parameters));
+     const timing=preview(b.timing.parameters);
+     const words=compile(timing);
      beforeStart=async()=>{
       staged=null;
       controlUpdates.delete('fpga-readback');
@@ -485,7 +549,11 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
       try{
        await writeTimingWords(fpga,words);
        await verifyTimingWords(fpga,words);
-       await run(fpga,['Z00\r\n']);
+       await activateTiming(fpga,timing.ticks);
+       // Include the initiating tab. These verified registers contain timing
+       // edges only, not the routing masks and polarity from a manual Read.
+       parameters={...timing.parameters};
+       publishControl('timing',{...timing,acquisitionRead:{...fpga,timestamp:Date.now()}});
       }catch(error){
        throw Error('Could not apply acquisition FPGA timing: '+error.message);
       }
@@ -504,6 +572,7 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
         publishControl('panel-png:status',outcome);
        };
        const started=await mcsStarter(target,setup,{afterStop,beforeStart});
+       mcsMonitor.refreshAfterAcquisitionChange(true);
        result={listPath:setup.listPath};
        if(started?.readbackWarning)result.readbackWarning=started.readbackWarning;
       }catch(error){
@@ -522,8 +591,8 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
       if('error' in result)return reply(502,result);
      }else {
       result=await mcsStopper(target,b?.fallback);
+      mcsMonitor.refreshAfterAcquisitionChange();
      }
-     mcsMonitor.refreshAfterAcquisitionChange();
      publish('mcs',randomUUID());
      return reply(200,result);
     }catch(error){
@@ -920,7 +989,7 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
      controlUpdates.delete('fpga-readback');
      publish('fpga-stage',{target,revision:randomUUID()});
      await writeTimingWords(target,words);
-     staged={id:randomUUID(),key,words,verified:false};
+     staged={id:randomUUID(),key,words,ticks:b.ticks,verified:false};
      let message='Writes acknowledged.';
      if(matches){
       try{
@@ -958,14 +1027,17 @@ export function createApp({live=false,afgReader=readAfg,afgPhaseWriter=writeAfgP
     return reply(200,{words,durations,verified:matches,id:matches?staged.id:null,message:'Staged memory read; does not establish active output state.'});
     }
     if(!staged||staged.key!==key||staged.id!==b.id||!staged.verified||b.confirm!=='ACTIVATE')throw Error('Write and verify timings for this target, then confirm ACTIVATE');
+    const {ticks}=staged;
     staged=null;
     controlUpdates.delete('fpga-readback');
     publish('fpga-stage',{target,revision:randomUUID()});
-    await run(target,['Z00\r\n']);
+    await activateTiming(target,ticks);
     return reply(200,{message:'Z00 sent once. Activation effect/completion is not verified.'});
    }finally{busy=false;}
   }catch(e){reply(e.httpStatus??400,{error:e.message,code:e.code||'REQUEST_ERROR',details:e.details});}
+  finally{if(changing)pendingChanges--;}
  });
+ server.on('close',scan.close);
  if(live){
   let afgTimer;
   server.on('listening',()=>{

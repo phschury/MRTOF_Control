@@ -2,7 +2,7 @@ import {bindAmplitudeInput,bindFrequencyInput} from '../public/trap-voltages.js'
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import {afgModel,writeAfgPhase,readAfg,readInstek,allowedAmplitude} from '../afg.js';
+import {writeScanAfg,afgModel,writeAfgPhase,readAfg,readInstek,allowedAmplitude} from '../afg.js';
 import {afgStatus,formatAfgDecimal,populateAfgInputs} from '../public/afg-status.js';
 import {createApp} from '../server.js';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
@@ -162,6 +162,20 @@ test('frequency display keeps the kHz digit and any finer precision',()=>{
  assert.equal(field.value,'1.250123');
  assert.equal(formatAfgDecimal(0),'0.000');
  assert.equal(formatAfgDecimal(NaN),'');
+});
+
+test('scan setters address only the selected source and verify frequency in Hz and amplitude in Vpp',async()=>{
+ const target={ip:'192.0.2.1',model:afgModel,channel:2};
+ const commands=[];
+ const connect=reply=>()=>({
+  setEncoding(){},destroy(){},write(message){commands.push(message.trim());},
+  async *[Symbol.asyncIterator](){for(const line of ['VPP','SIN 1E6,1,0','ON','0','ON',reply])yield line+'\n';},
+ });
+ await writeScanAfg(target,'frequency',1.025,connect('1025000'));
+ assert.deepEqual(commands.slice(-2),['SOUR2:FREQ 1025000','SOUR2:FREQ?']);
+ await writeScanAfg(target,'amplitude',0.25,connect('0.25'));
+ assert.deepEqual(commands.slice(-2),['SOUR2:AMPL 0.25','SOUR2:AMPL?']);
+ await assert.rejects(writeScanAfg(target,'amplitude',0.25,connect('0.5')),/readback/);
 });
 
 test('phase writes use only the selected burst channel and require matching readback',async()=>{

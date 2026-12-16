@@ -296,7 +296,7 @@ async function readRuntime(target, connect) {
 // Query the acquisition limit, then stitch consecutive Steerer-style ROI
 // reads. Deliberately exclude the final physical bin, which may trigger
 // a boundary error on the MCS server.
-export async function readMcsSpectrum(target, channel = 0, {connect = net.createConnection} = {}) {
+export async function readMcsSpectrum(target, channel = 0, {connect = net.createConnection, includeBoth = false} = {}) {
  target = config(target);
  if (channel !== 0 && channel !== 1) throw Error('Select MCS spectrum 0 or 1');
  const settings = decodeMcsSettings(await readBlock(target, ':T:0:', 16 * 1024, connect));
@@ -304,27 +304,8 @@ export async function readMcsSpectrum(target, channel = 0, {connect = net.create
  const numberOfBins = limit - 1;
  if (numberOfBins > MAX_DISPLAY_BINS) throw Error(`MCS has ${limit} bins; the display supports at most ${MAX_DISPLAY_BINS} readable bins`);
  const startStatus = await readRuntime(target, connect);
- const counts = new Array(numberOfBins).fill(null);
- const failedSegments = [];
- let receivedBins = 0;
- for (let first = 0; first < numberOfBins; first += SEGMENT_BINS) {
-  const width = Math.min(SEGMENT_BINS, numberOfBins - first);
-  const bytes = width * 4;
-  const command = `:D:0:${channel}:${first}:${width}`;
-  try {
-   const payload = await readBlock(target, command, bytes + 4, connect);
-   if (payload.length !== bytes && payload.length !== bytes + 4) {
-    throw Error(`requested ${bytes} or ${bytes + 4} bytes, received ${payload.length} bytes`);
-   }
-   const offset = payload.length - bytes;
-   for (let i = 0; i < width; i++) counts[first + i] = payload.readUInt32LE(offset + 4 * i);
-   receivedBins += width;
-  } catch (error) {
-   // Do not interpret an ambiguous short reply as valid counts. Keep these
-   // bin positions as null, and continue reading subsequent segments.
-   failedSegments.push({firstBin: first, lastBinExclusive: first + width, error: error.message});
-  }
- }
+ const {counts,failedSegments,receivedBins} = await readTagBins(target,channel,numberOfBins,connect);
+ const overlay = includeBoth ? await readTagBins(target,1-channel,numberOfBins,connect) : null;
  const endStatus = await readRuntime(target, connect);
  const acquisition = endStatus.error ? null : {running:endStatus.running,runtimeMs:endStatus.runtimeMs};
  const runtimeAtStartMs = startStatus.runtimeMs;
@@ -344,7 +325,61 @@ export async function readMcsSpectrum(target, channel = 0, {connect = net.create
  }
  return {channel, firstBin: 0, lastBinExclusive: numberOfBins, limit, numberOfBins,
   binWidthNs: settings.binWidthNs, fstchan: settings.fstchan, acquisitionDelayNs: settings.acquisitionDelayNs,
-  firstBinTimeNs: settings.firstBinTimeNs, counts,
+  firstBinTimeNs: settings.firstBinTimeNs, counts, ...(overlay ? {overlay} : {}),
   receivedBins, failedSegments, runtimeAtStartMs, runtimeMs, runtimeError, acquisition,
   readAt: new Date().toISOString()};
+}
+
+
+async function readTagBins(target,channel,numberOfBins,connect,offsetBins=0,strict=false) {
+ const counts = new Array(numberOfBins).fill(null);
+ const failedSegments = [];
+ let receivedBins = 0;
+ for (let first = 0; first < numberOfBins; first += SEGMENT_BINS) {
+  const width = Math.min(SEGMENT_BINS, numberOfBins - first);
+  const bytes = width * 4;
+  const command = `:D:0:${channel}:${first+offsetBins}:${width}`;
+  try {
+   const payload = await readBlock(target, command, bytes + 4, connect);
+   if (payload.length !== bytes && payload.length !== bytes + 4) {
+    throw Error(`requested ${bytes} or ${bytes + 4} bytes, received ${payload.length} bytes`);
+   }
+   const offset = payload.length - bytes;
+   for (let i = 0; i < width; i++) counts[first + i] = payload.readUInt32LE(offset + 4 * i);
+   receivedBins += width;
+  } catch (error) {
+   if(strict)throw error;
+   // Do not interpret an ambiguous short reply as valid counts. Keep these
+   // bin positions as null, and continue reading subsequent segments.
+   failedSegments.push({firstBin: first, lastBinExclusive: first + width, error: error.message});
+  }
+ }
+ return {channel,counts,failedSegments,receivedBins};
+}
+
+// Dedicated scan reads keep the shared monitor's baselines and viewport intact.
+export async function readScanStatus(target, connect=net.createConnection) {
+ const data=await readBlock(config(target),':2:0',56,connect);
+ const status=decodeMcsAcquisitionStatus(data);
+ const sweeps=data.readDoubleBE(36);
+ if(!Number.isSafeInteger(sweeps)||sweeps<0)throw Error('Invalid MCS sweep count.');
+ return {...status,running:data.readDoubleBE(44)===1,sweeps,time:new Date().toISOString()};
+}
+
+export async function readScanSettings(target, connect=net.createConnection) {
+ const data=await readBlock(config(target),':T:0:',16*1024,connect);
+ if(data.length<476)throw Error('Missing MCS file settings.');
+ const filename=readMcsFilename(data);
+ if(!filename)throw Error('Missing MCS filename.');
+ return {...decodeMcsSettings(data),filename};
+}
+
+export async function readScanRoi(target,channel,roi,settings,connect=net.createConnection) {
+ const {firstBinTimeNs,binWidthNs,numberOfBins}=settings;
+ const first=Math.max(0,Math.ceil((roi[0]*1000-firstBinTimeNs)/binWidthNs-1e-8));
+ const last=Math.min(numberOfBins-2,Math.floor((roi[1]*1000-firstBinTimeNs)/binWidthNs+1e-8));
+ const n=last-first+1;
+ if(n<1||n>100000)throw Error('Select an ROI containing 1–100,000 readable bins.');
+ const result=await readTagBins(config(target),channel,n,connect,first,true);
+ return {counts:result.counts,firstBinTimeNs:firstBinTimeNs+first*binWidthNs,binWidthNs};
 }

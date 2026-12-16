@@ -1,16 +1,11 @@
 import {mcsDelayStepNs} from './acquisition-numbers.js';
 import {createMcsFitUI,roiShape,fitTrace,formatMeasurement as rateHoverValue} from './mcs-fit-ui.js';
-import {calibratedNoLapTime,defaultAcquisitionNuclide,defaultAnalyteLaps,defaultRelativePosition,defaultTofOffsetUs,lookupIon,parseNubase,predictIonTof,tagIonRoles} from './acquisition.js';
+import {tagIonRoles,predictSpectrumIon,lookupIon,parseIonLabel,ionLabelKey,formatComposition,parseNubase} from './acquisition.js';
+import {setupRoiRates} from './roi-rates.js';
 export {rateHoverValue};
 
 function ionMarkerLabel(formula, charge, laps) {
- // Show the isotope and atom count for each term of the validated formula.
- const composition=formula.split(/[:;]/).map(part=>{
-  const [,count,symbol,mass]=part.trim().match(/^(\d*)([A-Za-z]{1,3})(\d+[A-Za-z]?)$/);
-  const element=symbol[0].toUpperCase()+symbol.slice(1).toLowerCase();
-  const atoms=Number(count||1);
-  return '<sup>'+mass+'</sup>'+element+(atoms>1?'<sub>'+atoms+'</sub>':'');
- }).join('');
+ const composition=formatComposition(formula);
  const chargeLabel=charge===1?'+':charge+'+';
  return composition+'<sup>'+chargeLabel+'</sup>@'+laps+(laps===1?' lap':' laps');
 }
@@ -48,27 +43,34 @@ export function markerLabelOffsets(markers, range, width, height) {
 
 // This module remains independent of the selected control tab.
 
-export function spectrumTrace({channel, counts, firstBinTimeNs, binWidthNs}) {
- return {
+export function spectrumTrace({channel, counts, firstBinTimeNs, binWidthNs},mode='lines') {
+ const color=channel===1?'#d56a00':'#245b9c';
+ const trace={
   name: 'TAG' + channel,
-  type: 'scatter', mode: 'lines', connectgaps: false,
+  type: 'scatter', mode, connectgaps: false,
   x: counts.map((_, index) => (firstBinTimeNs + index * binWidthNs) / 1000),
   y: counts,
-  line: {color: '#245b9c', width: 1, shape: 'hv'},
-  hovertemplate: '%{x:.6f} µs<br>%{y:,d} counts<extra></extra>',
  };
+ if(mode==='markers'){
+  const sigma=counts.map(n=>Number.isFinite(n)&&n>=0?Math.sqrt(n):null);
+  return {...trace,marker:{color,size:5},
+   error_y:{type:'data',array:sigma,visible:true,color,thickness:1,width:3},
+   customdata:sigma,
+   hovertemplate:'%{x:.6f} µs<br>%{y:,d} ± %{customdata:.2f} counts<extra>%{fullData.name}</extra>'};
+ }
+ return {...trace,line:{color,width:1,shape:'hv'},
+  hovertemplate:'%{x:.6f} µs<br>%{y:,d} counts<extra>%{fullData.name}</extra>'};
 }
 
 export function spectrumCountRange(trace, range, scale) {
  // A one-count peak keeps empty and all-zero views valid on both scales.
  let peak = 1;
- if (trace) {
-  const {x,y} = trace;
+ for (const {x,y,mode,error_y} of Array.isArray(trace)?trace:trace?[trace]:[]) {
   for (let i = 0; i < y.length; i++) {
    if (range && x[i] > range[1]) break;
    // The horizontal step extends to the next bin, even across the left edge.
-   if (range && x[i] < range[0] && !(x[i+1] > range[0])) continue;
-   if (Number.isFinite(y[i])) peak = Math.max(peak,y[i]);
+   if (range && x[i] < range[0] && (mode==='markers'||!(x[i+1] > range[0]))) continue;
+   if (Number.isFinite(y[i])) peak = Math.max(peak,y[i]+(error_y?.array[i]??0));
   }
  }
  const top = 1.2 * peak;
@@ -234,13 +236,32 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
  let visibleRange = null, currentState, spectrumQueue=Promise.resolve();
  let viewportSource, lastServerRange=null, lastRenderedRange=null, renderedSource, renderingRange, serverViewportPending=false,deferredSpectrum=false;
  const sameRange=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
- const spectrumSource=state=>JSON.stringify([state.target,state.channel,state.spectrum?.firstBinTimeNs,
+ const spectrumSource=state=>JSON.stringify([state.target,state.spectrum?.firstBinTimeNs,
   state.spectrum?.binWidthNs,state.spectrum?.numberOfBins]);
  const predictions=new Map();
- const markerSource=state=>JSON.stringify([state.target,state.channel]);
+ const roleButton=ionForm?.elements.ionRole;
+ let predictionRole='reference',tagRoles=tagIonRoles();
+ const predictionTag=()=>tagRoles.indexOf(predictionRole);
+ const markerSource=state=>JSON.stringify([state.target,predictionTag()]);
+ function setTagRoles(tag0Role){
+  const next=tagIonRoles(tag0Role);
+  if(next[0]!==tagRoles[0]){
+   tagRoles=next;
+   appliedVersion=undefined;
+   if(ionForm)ionForm.querySelector('output').textContent='';
+  }
+ }
+ roleButton?.addEventListener('click',()=>{
+  predictionRole=predictionRole==='reference'?'analyte':'reference';
+  roleButton.value=predictionRole;
+  roleButton.textContent=predictionRole==='reference'?'Reference':'Analyte';
+  ionForm.querySelector('output').textContent='';
+  if(ionMarkerMenu)ionMarkerMenu.hidden=true;
+  if(currentState)void drawSpectrum(currentState).catch(reportError);
+ });
  let selectedMarker,markerDrag;
  let fitUI;
- let spectrumScale='linear';
+ let spectrumScale='linear',spectrumMode='lines';
  let leftMetric='rate',rightMetric='centroid',manualRightRange=null,rateAxisRevision,drawingRate=false,rateRelayoutBound=false;
  let rateQueue=Promise.resolve();
  let localRateCutoff='';
@@ -319,6 +340,7 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   if (!response.ok) throw Error('Could not open server session');
   const session = await response.json();
   if (token !== session.token) { appliedVersion = undefined; plottedKey = undefined; rateKey = undefined; manualRightRange=null;rateAxisRevision=undefined;viewportSource=undefined;renderedSource=undefined;deferredSpectrum=false; }
+  if(roleButton)setTagRoles(session.acquisitionDefaults?.tag0Role);
   token = session.token;
   return token;
  }
@@ -328,8 +350,7 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   visibleRange=next;serverViewportPending=false;
   clearTimeout(panTimer);
   if(detachedSpectrum)return;
-  const channel=Number(selector.value);
-  const save=()=>{if(visibleRange===next&&Number(selector.value)===channel)void control({channel,range:next});};
+  const save=()=>{if(visibleRange===next)void control({range:next});};
   // Send one range update after momentum scrolling settles.
   if(panning)panTimer=setTimeout(save,150);
   else save();
@@ -407,18 +428,24 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
    automaticMarkers.forEach((marker,index)=>offsets.set(marker.id,shifts[index]));
   }
   const scale=spectrumScale;
-  const key = JSON.stringify([source,range,scale,spectrum?.readAt,fitUI?.revision,markers,[...offsets.values()]]);
+  const key = JSON.stringify([source,range,scale,spectrumMode,spectrum?.readAt,fitUI?.revision,roiRates?.revision,markers,[...offsets.values()]]);
   if (key === plottedKey&&!serverViewportPending) return;
-  const histogram = spectrum && spectrumTrace(spectrum);
+  const histograms = spectrum && spectrum.receivedBins!==0 ? [spectrumTrace(spectrum,spectrumMode)] : [];
+  if(spectrum?.overlay?.receivedBins){
+   const {firstBinTimeNs,binWidthNs,overlay}=spectrum;
+   histograms.splice(overlay.channel,0,spectrumTrace({firstBinTimeNs,binWidthNs,...overlay},spectrumMode));
+  }
   drawingSpectrum = true;renderingRange=range;
   try {
-   await plotly.react(plot,histogram?[histogram,...(fitUI?.result?[fitTrace(fitUI.result)]:[])]:[],{
-    autosize:true,uirevision:source,dragmode:'zoom',showlegend:false,
+   await plotly.react(plot,spectrum?[...histograms,...(fitUI?.result?[fitTrace(fitUI.result)]:[])]:[],{
+    autosize:true,uirevision:source,dragmode:'zoom',showlegend:true,
+    legend:{orientation:'h',x:0,y:1,yanchor:'bottom',itemclick:false,itemdoubleclick:false},
     margin,plot_bgcolor:'#fff',paper_bgcolor:'#fff',
     xaxis:{title:{text:'Time of flight (µs)'},exponentformat:'none',uirevision:JSON.stringify([source,range]),...(range?{range,autorange:false}:{autorange:true})},
     yaxis:{title:{text:Number.isFinite(spectrum?.binWidthNs)?'Counts / '+spectrum.binWidthNs+' ns':'Counts'},
-     type:scale,fixedrange:true,autorange:false,range:spectrumCountRange(histogram,range,scale)},
+     type:scale,fixedrange:true,autorange:false,range:spectrumCountRange(histograms,range,scale)},
     shapes:[
+     ...(roiRates?.shapes()??[]),
      ...(fitUI?.roi?[roiShape(fitUI.roi)]:[]),
      ...markers.map(marker=>({type:'line',xref:'x',yref:'paper',x0:marker.tof,x1:marker.tof,y0:0,y1:1,
       line:{color:'#a63328',width:2,dash:'dash'}})),
@@ -519,6 +546,10 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
    return;
   }
   currentState=state;
+  roiRates?.update(state);
+  for(const [id,marker] of predictions){
+   if(marker.roiId&&!state.rateRois?.some(row=>row.id===marker.roiId))predictions.delete(id);
+  }
   if(latestRateRead){
    const latest=state.rate&&visibleRatePoints(state.rate).at(-1);
    const rate=Number.isFinite(latest?.rate)?latest.rate.toFixed(2)+' events/s':'—';
@@ -530,7 +561,11 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
     :'Waiting for a rate read…';
   }
   if (plot) {
-   if(selector)selector.value=String(state.channel);
+   if(selector){
+    const auto=selector.querySelector?.('option[value="auto"]');
+    if(auto)auto.textContent='Auto (TAG'+state.channel+')';
+    selector.value=state.autoTag?'auto':String(state.channel);
+   }
    syncViewport(state);
    fitUI?.update(state);
    await drawSpectrum(state);
@@ -547,16 +582,17 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
    status.title='';return;
   }
   if (!spectrum) {status.textContent=state.reading?'Reading spectrum…':'Waiting for spectrum…';status.title='';return;}
-  const failed=spectrum.failedSegments??[];
+  const failed=[spectrum,spectrum.overlay].flatMap(tag=>
+   (tag?.failedSegments??[]).map(segment=>({...segment,channel:tag.channel})));
   const warning=failed.length?'Partial spectrum · ':'';
   const delay=spectrum.acquisitionDelayNs;
   const delayText=Number.isFinite(delay)?(delay/1e6).toFixed(6)+' ms':'unavailable';
-  status.textContent=`${warning}Updated ${timestamp(spectrum.readAt)} · TAG${state.channel} · Acquisition delay: ${delayText} · ${spectrum.binWidthNs.toPrecision(4)} ns/bin · Refresh every 30 s`;
+  status.textContent=`${warning}Updated ${timestamp(spectrum.readAt)} · Analyzing TAG${state.channel} · Acquisition delay: ${delayText} · ${spectrum.binWidthNs.toPrecision(4)} ns/bin · Refresh every 30 s`;
   status.title=[
    ...(Number.isFinite(spectrum.runtimeMs)?[`MCS acquisition runtime: ${(spectrum.runtimeMs/1000).toFixed(3)} s`]:[]),
    ...(spectrum.runtimeError?['MCS runtime check unavailable: '+spectrum.runtimeError]:[]),
    ...(Number.isFinite(spectrum.fstchan)?[`Raw MCS fstchan: ${spectrum.fstchan}; acquisition delay = fstchan × ${mcsDelayStepNs} ns`]:[]),
-   ...failed.map(segment=>`Bins ${segment.firstBin}–${segment.lastBinExclusive-1}: ${segment.error}`),
+   ...failed.map(segment=>`TAG${segment.channel} Bins ${segment.firstBin}–${segment.lastBinExclusive-1}: ${segment.error}`),
   ].join('\n');
  }
  async function getState() {
@@ -587,7 +623,7 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
    if(pending&&!controlsPending){pending=false;void refresh();}
   }
  }
- function control(values) {
+ function control(values,inlineError=false) {
   controlsPending++;
   // Serialize successive UI gestures; only apply the latest response.
   controlQueue=controlQueue.catch(()=>{}).then(async()=>{
@@ -597,7 +633,13 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
     const state=await response.json();
     if(!response.ok)throw Error(state.error||'MCS selection failed');
     if(controlsPending===1)await apply(state);
-   } catch(error){appliedVersion=undefined;reportError(error);}
+    return state;
+   } catch(error){
+    appliedVersion=undefined;
+    if(inlineError)throw error;
+    if(values.rateRoi)window.alert(error.message);
+    else reportError(error);
+   }
    finally {
     controlsPending--;
     if(!controlsPending){pending=false;void refresh();}
@@ -605,14 +647,22 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   });
   return controlQueue;
  }
+ const roiRates=detachedSpectrum&&fitControls?.menu?.querySelector?.('#openRates')
+  ?setupRoiRates(plot,fitControls.menu,()=>fitUI?.roi,control):null;
  if(fitControls)fitUI=createMcsFitUI({plot,...fitControls,
+  getMode:()=>spectrumMode,
+  onToggleMode:()=>{
+   spectrumMode=spectrumMode==='lines'?'markers':'lines';
+   if(currentState)void drawSpectrum(currentState).catch(reportError);
+  },
   getScale:()=>spectrumScale,
   onToggleScale:()=>{
    spectrumScale=spectrumScale==='linear'?'log':'linear';
    if(currentState)void drawSpectrum(currentState).catch(reportError);
   },
+  prepareMenu:roiRates?.prepare,
   localRoi:detachedSpectrum,
-  onRoiChange:detachedSpectrum?undefined:(roi,expandFrom)=>void control({channel:Number(selector.value),roi,expandFrom}),
+  onRoiChange:detachedSpectrum?undefined:(roi,expandFrom)=>void control({roi,expandFrom}),
   onDetach:detachPlot(plot,'/spectrum.html','mrtof-spectrum','Time-of-flight spectrum'),
   redraw:()=>currentState?drawSpectrum(currentState).catch(reportError):Promise.resolve(),
   requestFit:async input=>{
@@ -797,73 +847,108 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
    if(event.key==='Escape'&&!ionMarkerMenu.hidden){closeMenu();plot.focus();}
   });
  }
- if(detachedSpectrum&&ionForm)initializeSpectrumIonForm(ionForm,fetcher,async (masses,formula,charge)=>{
+ if(detachedSpectrum&&ionForm)initializeSpectrumIonForm(ionForm,fetcher,async (masses,formula,charge,roi)=>{
   const state=currentState;
   if(!state?.spectrum)throw new Error('Read a spectrum before predicting ToF.');
-  const source=markerSource(state);
-  const composition=formula.toLowerCase().split(/[:;]/).map(term=>term.trim().replace(/^0*(\d+)/,(_,count)=>
-   Number(count)===1?'':String(Number(count)))).sort();
-  const id=JSON.stringify([source,composition,charge]);
   const response=await fetcher('/api/session',{cache:'no-store'});
   if(!response.ok)throw new Error('Could not load the ToF calibration.');
-  const {timingReference,acquisitionDefaults={}}=await response.json();
+  const {timingReference,acquisitionDefaults={},mcsEjectionTimes}=await response.json();
+  setTagRoles(acquisitionDefaults.tag0Role);
+  const tag=predictionTag();
+  const source=markerSource(state);
+  const id=JSON.stringify([source,ionLabelKey(formula,charge)]);
   if(!currentState?.spectrum||markerSource(currentState)!==source)return '';
-  if(!timingReference)throw new Error('Set Global Reference Timings before predicting ToF.');
   const ion=lookupIon(masses,formula,charge,'Spectrum molecule');
-  const globalIon=lookupIon(masses,timingReference.ion??defaultAcquisitionNuclide,
-   timingReference.charge??1,'Global Reference Timings');
-  const role=tagIonRoles(acquisitionDefaults.tag0Role)[state.channel];
-  const tagFields=role==='reference'?'reference':'unknown';
-  const tagIon=lookupIon(masses,acquisitionDefaults[tagFields+'Nuclide']??defaultAcquisitionNuclide,
-   acquisitionDefaults[tagFields+'Charge']??1,`Acquisition ${tagFields} ion for tag ${state.channel}`);
-  const {laps,tof}=predictIonTof({
-   setupLaps:acquisitionDefaults.laps??defaultAnalyteLaps,
-   bValue:timingReference.bValue,noLapTime:calibratedNoLapTime(timingReference),
-   massToCharge:ion.massToCharge,globalMassToCharge:globalIon.massToCharge,
-   tagMassToCharge:tagIon.massToCharge,t0:acquisitionDefaults.t0??defaultTofOffsetUs,
-   tagPosition:acquisitionDefaults[tagFields+'Position']??defaultRelativePosition,
-  });
+  const {laps,tof,acquisitionRole}=predictSpectrumIon(masses,ion,tag,timingReference,acquisitionDefaults,mcsEjectionTimes);
   const label=formula+' ('+charge+'+)';
   const summary=label+' · '+tof.toFixed(6)+' µs · '+laps+(laps===1?' lap':' laps')+
-   (ion.estimated?' · estimated mass':'');
-  predictions.set(id,{id,source,tof,label:ionMarkerLabel(formula,charge,laps),labelY:predictions.get(id)?.labelY});
+   (ion.estimated?' · estimated mass':'')+
+   (acquisitionRole?' · Data Acquisition '+acquisitionRole+' ejection time':'')+' · TAG'+tag;
+  let roiId=predictions.get(id)?.roiId;
+  if(roi){
+   // The form specifies full width in ns. Plot coordinates are in µs.
+   const halfWidth=roi.widthNs/2000;
+   const range=[tof-halfWidth,tof+halfWidth];
+   const saved=await control({rateRoi:{action:'add',name:roi.name,range,tag,role:predictionRole,sourceId:state.rateRoiSource}},true);
+   if(!predictions.has(id))roiId=saved.rateRois?.find(row=>row.name===roi.name&&row.tag===tag)?.id;
+   if(!currentState?.spectrum||markerSource(currentState)!==source)return '';
+  }
+  predictions.set(id,{id,roiId,source,tof,label:ionMarkerLabel(formula,charge,laps),labelY:predictions.get(id)?.labelY});
   capturePlotRange(spectrumSource(currentState));
   if(visibleRange&&(tof<visibleRange[0]||tof>visibleRange[1])){
    visibleRange=null;
    serverViewportPending=true;
   }
-  await drawSpectrum(state);
-  return markerSource(currentState)===source&&predictions.has(id)?summary:'';
+  await drawSpectrum(currentState);
+  if(markerSource(currentState)!==source||!predictions.has(id))return '';
+  return roi?'ROI added · '+summary+' · '+roi.widthNs+' ns':summary;
+ },async widthNs=>{
+  if(!currentState?.rateRois?.length)throw Error('No saved ROIs to update.');
+  const result=await control({rateRoi:{action:'recenter',widthNs,sourceId:currentState.rateRoiSource}},true);
+  const {updated,skipped,acquisitionRoles}=result.rateRoiUpdate;
+  return 'Recalculated '+updated+' molecular ROI'+(updated===1?'':'s')+
+   (updated&&widthNs!==undefined?' · Width '+widthNs+' ns':'')+
+   (acquisitionRoles?' · Data Acquisition ejection time ('+acquisitionRoles.join(', ')+')':'')+
+   (skipped?' · Skipped '+skipped+' without a recognized formula':'');
+ },async ()=>{
+  const ids=currentState?.rateRois?.map(row=>row.id)??[];
+  if(!ids.length)return 'No saved ROIs to clear.';
+  if(!window.confirm('Remove all saved rate ROIs ('+ids.length+') and their histories for all users? This cannot be undone.'))return 'ROIs unchanged.';
+  await control({rateRoi:{action:'clearAll',ids}},true);
+  return 'All saved rate ROIs cleared.';
  });
  void refresh();
  const interval=schedule(refresh,MCS_VIEW_REFRESH_MS);
- selector?.addEventListener('change',()=>{status.textContent='Reading selected spectrum…';void control({channel:Number(selector.value)});});
+ selector?.addEventListener('change',()=>{status.textContent='Switching analysis TAG…';void control({channel:selector.value==='auto'?'auto':Number(selector.value)});});
  readButton?.addEventListener('click',()=>{status.textContent='Reading spectrum…';void control({readNow:true});});
  return {refresh,interval};
 }
 
-function initializeSpectrumIonForm(form,fetcher,showPrediction) {
- const button=form.querySelector('button');
+function initializeSpectrumIonForm(form,fetcher,showPrediction,updatePositions,clearPositions) {
+ const {makeRoi,updateRoi,clearAllRois,roiWidth}=form.elements;
+ let lastWidth=Number(roiWidth?.defaultValue??roiWidth?.value);
+ function readWidth(){
+  const width=Number(roiWidth.value);
+  if(!Number.isFinite(width)||width<=0)throw Error('Enter a positive ROI width in ns.');
+  return width;
+ }
+ const buttons=[form.querySelector('button'),makeRoi,updateRoi,clearAllRois,form.elements.ionRole].filter(Boolean);
  const output=form.querySelector('output');
  let masses;
  form.addEventListener('submit',async event=>{
   event.preventDefault();
-  const {ion,charge}=form.elements;
-  const formula=ion.value.trim();
-  const chargeState=Number(charge.value);
-  button.disabled=true;
+  for(const button of buttons)button.disabled=true;
+  output.classList?.remove('warning');
   try {
+   if(clearAllRois&&event.submitter===clearAllRois){
+    output.textContent=await clearPositions();
+    return;
+   }
+   if(updateRoi&&event.submitter===updateRoi){
+    const width=roiWidth.value===''&&!roiWidth.validity?.badInput?undefined:readWidth();
+    output.textContent=await updatePositions(width===lastWidth?undefined:width);
+    if(width!==undefined)lastWidth=width;
+    return;
+   }
+   const name=form.elements.ion.value.trim();
+   if(!name)throw Error('Enter a molecule.');
+   const {formula,charge}=parseIonLabel(name);
+   let roi;
+   if(makeRoi&&event.submitter===makeRoi){
+    roi={name,widthNs:readWidth()};
+   }
    if(!masses){
     output.textContent='Loading NUBASE2020…';
     const response=await fetcher('/nubase_4.mas20.txt');
     if(!response.ok)throw new Error('Could not load NUBASE2020.');
     masses=parseNubase(await response.text());
    }
-   output.textContent=await showPrediction(masses,formula,chargeState);
+   output.textContent=await showPrediction(masses,formula,charge,roi);
   } catch(error) {
+   output.classList?.add('warning');
    output.textContent=error.message;
   } finally {
-   button.disabled=false;
+   for(const button of buttons)button.disabled=false;
   }
  });
 }
@@ -891,6 +976,7 @@ if (typeof document !== 'undefined') {
    expandButton:document.getElementById('mcsExpandRoi'),
    menu:document.getElementById('mcsFitMenu'),clearButton:document.getElementById('mcsClearRoi'),clearFitButton:document.getElementById('mcsClearFit'),
    scaleButton:document.getElementById('mcsToggleSpectrumScale'),
+   modeButton:document.getElementById('mcsToggleSpectrumMode'),
    detachButton:document.getElementById('mcsDetachSpectrum'),
    fitButton:document.getElementById('mcsFitRoi'),panel:document.getElementById('mcsFitPanel'),
    closePanelButton:document.getElementById('mcsCloseFitPanel'),handle:document.getElementById('mcsFitHandle'),refitButton:document.getElementById('mcsRefit'),

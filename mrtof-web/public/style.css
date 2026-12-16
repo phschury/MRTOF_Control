@@ -491,8 +491,16 @@ body {
 .mcs-detached-spectrum main { height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .mcs-detached-spectrum #mcsSpectrumPlot { height: 100%; }
 .mcs-detached-spectrum #mcsSpectrumPlot .annotation { cursor: ns-resize; touch-action: none; }
-.mcs-spectrum-ion-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; }
+.mcs-spectrum-ion-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; column-gap: 8px; padding: 8px; }
+.mcs-ion-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#mcsIonRole { min-width: 10ch; font-weight: 600; color: #123653; background: #cdeaff; border-color: #84bbdf; }
+#mcsIonRole[value="analyte"] { color: #0e3b20; background: #91dfaa; border-color: #43a867; }
+#mcsIonRole:hover { filter: brightness(.95); }
 .mcs-spectrum-ion-form input { width: 12ch; }
+.mcs-spectrum-ion-form #mcsRoiWidth { width: 9ch; }
+.mcs-spectrum-ion-form output { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.mcs-spectrum-ion-form output:not(:empty) { margin-top: 6px; }
+.mcs-spectrum-ion-form output.warning { color: #aa3016; }
 .mcs-spectrum-ion-form button { width: auto; }
 /* The 36px Plotly top margin is reserved for these toolbars.
    Override the application's global 160px button width only here. */
@@ -702,6 +710,127 @@ body {
 .trap-footer > .trap-actions {
   margin-left: auto;
 }
+
+#trapScanSettings {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid #cbd5e1;
+  font-size: 0.9rem;
+}
+
+.scan-filters > label[hidden] { display: none; }
+
+.scan-filters, .scan-type {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.scan-type {
+  gap: 0;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.35rem;
+  overflow: hidden;
+}
+
+.scan-type label {
+  padding: 0.45rem 0.8rem;
+  cursor: pointer;
+}
+
+.scan-type label:has(:checked) {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.scan-type input {
+  width: auto;
+  margin: 0 0.35rem 0 0;
+}
+
+.scan-range {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  max-width: 48rem;
+}
+
+.scan-range label { width: max-content; font-variant-numeric: tabular-nums; }
+.scan-range label input { width: 0; min-width: 100%; }
+#scanCountdown { color: #165a9c; font-weight: 600; }
+.scan-output {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 0.75rem 0;
+  max-width: 48rem;
+}
+
+.scan-output label { flex: 1 1 17rem; min-width: 0; }
+.scan-output label:first-child { flex-grow: 2; }
+
+.scan-range input, .scan-output input, .scan-filters select, .scan-axes select {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 0.25rem;
+  padding: 0.4rem;
+  font: inherit;
+  border: 1px solid #94a3b8;
+  border-radius: 0.35rem;
+  background: white;
+}
+
+.scan-filters > label:last-child {
+  flex: 1 1 15rem;
+  max-width: 22rem;
+}
+
+.scan-run, #scanBanner:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.9rem;
+  margin-top: 0.5rem;
+}
+
+#scanBanner:not([hidden]) {
+  justify-content: space-between;
+  padding: 0.3rem 0.6rem;
+  background: #fff4da;
+  color: #713e09;
+}
+
+.scan-run button, #scanStop {
+  width: auto;
+  flex: none;
+  border: none;
+  border-radius: 0.35rem;
+  padding: 0.45rem 0.8rem;
+  color: white;
+  background: #14745f;
+}
+
+#scanStop, .scan-run button[data-running="true"] { background: #ac3025; }
+[data-scan-locked] :is(input, select, button, textarea) { opacity: 0.6; }
+#scanStatus { overflow-wrap: anywhere; }
+#scanStatus[data-error="true"] { color: #ac3025; }
+
+.scan-axes {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 1rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid #cbd5e1;
+}
+
+.scan-axes label:first-child { color: #14745f; }
+.scan-axes label:last-child { color: #a95012; text-align: right; }
+.scan-axes select { color: inherit; }
+#scanPlot { width: 100%; height: clamp(260px, 36vh, 420px); }
 
 .trap-preset-dialog {
   box-sizing: border-box;
@@ -1549,3 +1678,10 @@ body {
 #mcsRateMenu button[hidden] { display: none; }
 #mcsRateMenu button[role="menuitemradio"]::before { content: "✓ "; visibility: hidden; }
 #mcsRateMenu button[role="menuitemradio"][aria-checked="true"]::before { visibility: visible; }
+
+.mcs-detached-spectrum .mcs-fit-menu {
+  max-height: 100%;
+  max-width: min(320px, 100%);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}

@@ -10,7 +10,7 @@ import {createApp,defaultBindHost} from '../server.js';
 import {compile,exchange} from '../protocol.js';
 import {calculate} from '../public/calculator.js';
 import {previewBN2VetoRegisters} from '../bn2-veto.js';
-import {trapVoltageFieldIds,validateTrapPreset,trapDacRows,trapDacPhases,emptyTrapDacConnections,defaultTrapDacConnections,validateTrapDacConnections,restoreSavedTrapDacConnections,stepTrapDacNumber,conflictingTrapDacAssignments,repairLegacyTrapDacConnections,stepTrapVoltageText,trapVoltageCounts,trapReadbackDiffers,parseTrapVoltageText,scaleTrapVoltageText,shiftTrapVoltageText,initializeTrapDacReadback} from '../public/trap-voltages.js';
+import {scanFolderDefault,scanFilenameDefault,scanPlotLayout,bindScanInput,scanBounds,scanParameters,trapVoltageFieldIds,validateTrapPreset,trapDacRows,trapDacPhases,emptyTrapDacConnections,defaultTrapDacConnections,validateTrapDacConnections,restoreSavedTrapDacConnections,stepTrapDacNumber,conflictingTrapDacAssignments,repairLegacyTrapDacConnections,stepTrapVoltageText,trapVoltageCounts,trapReadbackDiffers,parseTrapVoltageText,scaleTrapVoltageText,shiftTrapVoltageText,initializeTrapDacReadback} from '../public/trap-voltages.js';
 import {readTrapDacChannel,readTrapDacSnapshot,trapDacReadPlan,writeTrapDacChannel,writeAndReadTrapDacChannel} from '../trap-dac.js';
 import {createTrapPresetStore} from '../trap-presets.js';
 const seed=JSON.parse(await readFile(new URL('../public/seed.json',import.meta.url)));
@@ -88,6 +88,99 @@ test('HTTP accepts the configured LAN Host and rejects unrelated hosts',async()=
   assert.equal(await statusFor('unrelated.example'),403);
  }finally{await close(server);}
 });
+test('scan output defaults use Node platform, time zone and parameter label',()=>{
+ const path='H:\\data\\261215\\runs\\';
+ assert.equal(scanFolderDefault(path,'win32'),'H:\\data\\261215\\scans\\');
+ assert.equal(scanFolderDefault(path,'linux'),'/data/261215/scans/');
+ assert.equal(scanFolderDefault('/data/runs/archive/','linux'),'/data/runs/archive/');
+ assert.equal(scanFolderDefault('/data/runs/runs/','darwin'),'/data/runs/scans/');
+ assert.equal(scanFolderDefault('h:\\my data\\test','darwin'),'/my data/test');
+ assert.equal(scanFolderDefault('/data/runs','linux'),'/data/runs');
+ const now=new Date('2026-12-15T15:03:04Z');
+ assert.equal(scanFilenameDefault('Frequency','Asia/Tokyo',now),'000304_Frequency');
+ assert.equal(scanFilenameDefault('Flat Trap · RF DC','UTC',now),'150304_Flat_Trap_RF_DC');
+});
+
+test('scan plot labels both axes and only shows a defined scan range',()=>{
+ const layout=scanPlotLayout('Rate','FWHM','flat-cool-f4','V',-5,0);
+ assert.deepEqual(layout.xaxis.range,[-5,0]);
+ assert.equal(layout.xaxis.title.text,'F4 Cool [V]');
+ assert.equal(layout.yaxis.title.text,'Rate [events/s]');
+ assert.equal(layout.yaxis2.title.text,'FWHM [ns]');
+ assert.equal(layout.yaxis2.side,'right');
+ assert.deepEqual(layout.shapes,[]);
+ const current=scanPlotLayout('Rate','FWHM','flat-cool-f4','V',-5,5,0);
+ const [line]=current.shapes;
+ assert.equal(line.line.dash,'dash');
+ assert.deepEqual([line.xref,line.x0,line.x1,line.yref,line.y0,line.y1],['x',0,0,'paper',0,1]);
+ assert.deepEqual(current.annotations,[]);
+ const other=scanPlotLayout('Skewness','ToF center','reference-frequency','MHz',null,2);
+ assert.equal(other.xaxis.title.text,'Reference Trap Frequency [MHz]');
+ for(const [id,unit,caption] of [
+  ['flat-phase','°','Flat Trap Phase'],['analyte-v-afg','Vpp','Analyte Trap Amplitude'],
+  ['analyte-cool-v1','V','Analyte Trap V1 Cool'],['reference-cool-v1','V','Reference Trap V1 Cool'],
+ ]){
+  assert.equal(scanPlotLayout('Rate','FWHM',id,unit,0,1).xaxis.title.text,caption+' ['+unit+']');
+ }
+ assert.equal(other.xaxis.showticklabels,false);
+ assert.equal(other.yaxis.title.text,'Skewness [%]');
+ assert.equal(other.yaxis2.title.text,'ToF center [µs]');
+});
+
+test('scan arrows preserve decimal places and stop at bounds, while Enter clamps',()=>{
+ const input=Object.assign(new EventTarget(),{
+  value:'9.90',selectionStart:3,min:'0',max:'10',
+  setSelectionRange(start){this.selectionStart=start;},
+ });
+ bindScanInput(input);
+ const key=key=>input.dispatchEvent(Object.assign(new Event('keydown',{cancelable:true}),{key}));
+ key('ArrowUp');
+ assert.equal(input.value,'10.00');
+ assert.equal(input.selectionStart,4);
+ key('ArrowUp');
+ assert.equal(input.value,'10.00');
+ key('ArrowDown');
+ assert.equal(input.value,'9.90');
+ input.value='-5';
+ key('Enter');
+ assert.equal(input.value,'0');
+ key('ArrowDown');
+ assert.equal(input.value,'0');
+ input.value='12';
+ input.dispatchEvent(new Event('blur'));
+ assert.equal(input.value,'10');
+});
+
+test('scan endpoints follow saved DAC and trap-specific AFG limits',()=>{
+ for(const [dacVersion,max] of Object.entries({'100V':50,'140V':70,'200V':100,'350V':175}))
+  assert.deepEqual(scanBounds('flat-cool-rf-dc',{dacVersion}),{min:-max,max});
+ assert.ok(scanBounds('flat-cool-f1',{}).error);
+ assert.deepEqual(scanBounds('flat-phase',{}),{min:-359,max:359});
+ const prefs={flatAfgMaxVpp:'0.01',analyteAfgMaxVpp:'2.5',referenceAfgMaxVpp:'0.009'};
+ assert.deepEqual(scanBounds('flat-v-afg',prefs),{min:0.01,max:0.01});
+ assert.deepEqual(scanBounds('analyte-v-afg',prefs),{min:0.01,max:2.5});
+ assert.ok(scanBounds('reference-v-afg',prefs).error);
+ assert.ok(scanBounds('reference-v-afg',{}).error);
+ assert.deepEqual(scanBounds('flat-frequency',{},1.2),{min:1.1,max:1.3});
+ assert.deepEqual(scanBounds('flat-frequency',{},0.05),{min:0,max:0.15});
+ assert.ok(scanBounds('flat-frequency',{},NaN).error);
+});
+
+test('single-parameter scans follow the DC grid and RF field units',()=>{
+ const phases=trapDacPhases.map(([phase])=>scanParameters('dc',phase));
+ assert.deepEqual(phases.map(fields=>fields.length),[12,12,16,8,16]);
+ assert.deepEqual(phases.flat().map(field=>field.id).sort(),[...trapVoltageFieldIds].sort());
+ assert.ok(phases.flat().every(field=>field.unit==='V'));
+ for(const trap of ['analyte','flat','reference']){
+  const expected=[
+   {id:trap+'-frequency',label:'Frequency',unit:'MHz'},
+   {id:trap+'-v-afg',label:'Amplitude',unit:'Vpp'},
+  ];
+  if(trap==='flat')expected.push({id:'flat-phase',label:'Phase',unit:'°'});
+  assert.deepEqual(scanParameters('rf',trap),expected);
+ }
+});
+
 test('Trap Voltages tab serves its trap assembly illustration',async()=>{
  const server=createApp({live:false});
  const handler=server.listeners('request')[0];
@@ -113,6 +206,7 @@ test('Trap Voltages tab serves its trap assembly illustration',async()=>{
  assert.match(trapSection[1],/<progress id="trapSetAllProgress"[^>]*\bhidden\b[^>]*><\/progress>/);
 
  assert.match(trapSection[1],/<button id="trapSavePreset"[^>]*>Save<\/button>/);
+ assert.match(trapSection[1],/<button id="trapParameterScans" type="button" aria-expanded="false" aria-controls="trapScanSettings"[^>]*>Parameter Scans<\/button>\s*<button id="trapDefineDac"/);
  assert.match(trapSection[1],/<div class="trap-footer">[\s\S]*?<button id="trapDefineDac"[^>]*>Define DAC Connections<\/button>/);
  assert.match(trapSection[1],/<dialog id="trapDacDialog"[^>]*>/);
  assert.match(trapSection[1],/<tbody id="trapDacRows"><\/tbody>/);
@@ -1068,8 +1162,11 @@ test('HTTP never contacts device except explicit actions; stage/read/activate ga
   assert.deepEqual(vetoTicks.map((_,i)=>mem.get(104+i*2)+65536*mem.get(105+i*2)),vetoTicks);
   assert.equal((await post('activate',{id:staged.id,confirm:'ACTIVATE'})).status,400);assert.equal(sent.length,128);
   const read=await post('read',{explicitRead:true});assert.equal(read.verified,true);assert.equal(read.durations.vetoR,2);assert.equal(read.durations.vetoT,4);assert.equal(read.durations.BNon2,-8);assert.equal(read.durations.BNwidth2,30);assert.equal(read.durations.FTcool1,seed.parameters.FTcool1);assert.equal(sent.filter(c=>c[0]==='R').length,162);
+  const ejectionTimes=async()=>(await (await fetch(base+'/api/session')).json()).mcsEjectionTimes;
+  assert.equal(await ejectionTimes(),null);
   assert.equal((await post('activate',{id:read.id,confirm:'ACTIVATE',ip:'127.0.0.2'})).status,400);
   assert.equal((await post('activate',{id:read.id,confirm:'ACTIVATE'})).status,200);assert.equal(sent.at(-1),'Z00\r\n');
+  assert.deepEqual(await ejectionTimes(),[(candidate.ticks[34]-candidate.ticks[28])/200,(candidate.ticks[44]-candidate.ticks[38])/200]);
   assert.equal((await post('activate',{id:read.id,confirm:'ACTIVATE'})).status,400);
   sent.length=0;
   const auto=await post('stage',{ticks:candidate.ticks,parameters,ack:true,verifyReadback:true});

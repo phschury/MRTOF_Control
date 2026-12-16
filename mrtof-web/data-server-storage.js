@@ -1,8 +1,8 @@
 import {execFile} from 'node:child_process';
 import {constants} from 'node:fs';
-import {access,readdir,readFile,realpath,stat} from 'node:fs/promises';
+import {access,lstat,mkdir,readdir,readFile,realpath,stat} from 'node:fs/promises';
 import {homedir} from 'node:os';
-import {dirname,isAbsolute,join,relative,sep} from 'node:path';
+import {basename,dirname,isAbsolute,join,relative,sep} from 'node:path';
 import {promisify} from 'node:util';
 
 const networkTypes=new Set(['cifs','smb3','smbfs','nfs','nfs4','sshfs','fuse.sshfs']);
@@ -57,11 +57,35 @@ export async function verifyDataDirectory(value,expectedMount){
  const mount=coveringMount(await hostMounts(),directory);
  if(expectedMount&&(!mount||mount.target!==expectedMount.target||
      mount.type!==expectedMount.type||mount.source!==expectedMount.source)){
-  throw Error('The selected data filesystem is not mounted. Reconnect it before saving PNGs.');
+  throw Error('The selected data filesystem is not mounted. Reconnect it before saving files.');
  }
  try{await access(directory,constants.W_OK|constants.X_OK);}
  catch{throw Error('The Node server cannot access this directory for writing.');}
  return {directory,mount};
+}
+
+// Never create the mount point itself. Verify each parent before descending.
+export async function ensureDataSubdirectory(base,parts,mount,signal,verify){
+ if(parts.some(part=>!part||part==='.'||part==='..'||basename(part)!==part))
+  throw Error('Invalid output subdirectory.');
+ let directory=await verify(base,mount);
+ for(const part of parts){
+  signal?.throwIfAborted();
+  const child=join(directory,part);
+  try{await mkdir(child);}
+  catch(error){if(error.code!=='EEXIST')throw error;}
+  const requested=await lstat(child,{bigint:true});
+  if(!requested.isDirectory())throw Error('Unsafe output directory: '+child);
+  directory=await verify(child,mount);
+  if(directory!==child){
+   // macOS SMB realpath can return the stored spelling (data → Data).
+   const resolved=await lstat(directory,{bigint:true});
+   if(dirname(directory)!==dirname(child)||basename(directory).toLowerCase()!==part.toLowerCase()||
+      !resolved.isDirectory()||!requested.ino||requested.dev!==resolved.dev||requested.ino!==resolved.ino)
+    throw Error('Output directory changed during save.');
+  }
+ }
+ return directory;
 }
 
 export async function browseDataDirectories(value){

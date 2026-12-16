@@ -1,5 +1,5 @@
 const addon = require('../build/Release/fitaddon.node');
-const { models, evaluate, fullWidthHalfMaximum, degNonGaussianFraction } = require('./fit-models.cjs');
+const { models, evaluate, widthAtFraction, fullWidthHalfMaximum, degNonGaussianFraction } = require('./fit-models.cjs');
 const { assessCovariance } = require('./fit-diagnostics.cjs');
 const FWHM = 2.3548200450309493;
 
@@ -88,10 +88,14 @@ function fitPeak(request) {
   params.fwhm = { value: fullWidthHalfMaximum(modelId, physical),
     sigma: derivedError(widthKeys,p=>fullWidthHalfMaximum(modelId,p),modelId==='gaussianConstant'), derived: true,
     fixed: widthKeys.every(key => params[key].fixed), absoluteFixed: widthHeld };
+  const tenth = p => widthAtFraction(modelId, p, 0.1);
   const metrics = modelId === 'dualExpGaussian' ? {
     mrp: physical.center > 0 && params.fwhm.value > 0 ? physical.center / (2 * params.fwhm.value) : null,
     mrpSigma: physical.center > 0 && params.fwhm.value > 0
      ? derivedError([...widthKeys,'center'],p=>p.center/(2*fullWidthHalfMaximum(modelId,p))) : null,
+    fwtm: tenth(physical), fwtmSigma: derivedError(widthKeys,tenth),
+    mrpTenth: physical.center > 0 ? physical.center / (2 * tenth(physical)) : null,
+    mrpTenthSigma: physical.center > 0 ? derivedError([...widthKeys,'center'],p=>p.center/(2*tenth(p))) : null,
     skewness: degNonGaussianFraction(physical),
     skewnessSigma: derivedError(widthKeys,degNonGaussianFraction),
   } : undefined;

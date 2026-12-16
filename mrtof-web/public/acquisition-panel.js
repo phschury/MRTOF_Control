@@ -1,7 +1,7 @@
 import { captureAcquisitionPanel } from './acquisition-png.js';
-import { acquisitionDefaults, mcsAcquisitionAvailable, previewAcquisitionTiming, receiveControlUpdate, requestMcsAcquisition, requestMcsHeaderPreview, requestMcsState, requestMcsStop, saveAcquisitionDefault, saveTimingReference, scaledTimingWarning } from './app.js';
+import { updateScanFolder, acquisitionDefaults, mcsAcquisitionAvailable, previewAcquisitionTiming, receiveControlUpdate, requestMcsAcquisition, requestMcsHeaderPreview, requestMcsState, requestMcsStop, saveAcquisitionDefault, saveTimingReference, scaledTimingWarning } from './app.js';
 import { calculateAcquisition, defaultAcquisitionNuclide, defaultAnalyteLaps, defaultRelativePosition, defaultTofOffsetUs, lookupIon, memoHeader, memoHeaderLimits, parseNubase, tagIonRoles } from './acquisition.js';
-import { acquisitionNumber, acquisitionNumberRules, mcsBinWidths, relativePositionLimits, nextRunFromMcsFilename, stepAcquisitionNumber, timingReferenceNumberRules, validAcquisitionNumber } from './acquisition-numbers.js';
+import { acquisitionNickname, acquisitionNumber, acquisitionNumberRules, mcsBinWidths, relativePositionLimits, nextRunFromMcsFilename, stepAcquisitionNumber, timingReferenceNumberRules, validAcquisitionNumber } from './acquisition-numbers.js';
 
 const setup = document.getElementById('daqSetup');
 const panels = document.getElementById('daqPanels');
@@ -167,12 +167,13 @@ readout(mcsMassRange, 'lowestMassToCharge', 'Lowest m/q', 4, 'Mass-to-charge rat
 readout(mcsMassRange, 'highestMassToCharge', 'Highest m/q', 4, 'Mass-to-charge ratio in u/e at the last configured MCS bin, calculated from its TOF after subtracting t₀.');
 
 const run = panel('Run details');
-input(run, 'nickname', 'Nickname', '', 'text', 'Defaults to the Analyte name followed by @ and the lap count, such as Rb85@100. Enter your own nickname or clear the field and leave it to restore the default.');
+input(run, 'nickname', 'Nickname', '', 'text', 'Defaults to the Analyte name followed by @ and the lap count, such as Rb85@100. Molecular separators become hyphens. Enter your own nickname or clear the field and leave it to restore the default.');
 input(run, 'run', 'Run#', 1, 'number', 'Nonnegative integer appended to Nickname. On load, a live MCS filename ending in _0 through _999 sets Run# to the suffix plus one. Increments after every live start attempt, including failed attempts. Press Enter to save a manual change. It resets to 1 when the Node server advances the dated output folder at midnight.');
 fields.run.min = String(acquisitionNumberRules.run.min);
 fields.run.step = '1';
 fields.run.required = true;
 input(run, 'path', 'Output folder', '', 'text', 'MCS output directory. Defaults to h:\\data\\YYMMDD\\runs\\ using the Node server’s local date. A path in that format advances at midnight. Custom paths are kept.');
+fields.path.addEventListener('input', () => updateScanFolder(fields.path.value));
 input(run, 'filename', 'Current Filename', '', 'text', 'Read-only base filename. Combines Nickname, an underscore, and Run#, for example Rb85@100_1.');
 fields.filename.readOnly = true;
 let defaultNickname = '';
@@ -287,6 +288,7 @@ acquisitionEvents.onmessage = event => {
     fields.run.classList.remove('pending-write');
   }
   serverFolder = folder;
+  updateScanFolder(fields.path.value);
   update();
 };
 
@@ -343,9 +345,8 @@ async function updateHeaderPreview() {
 }
 
 function update() {
-  const analyte = fields.unknownNuclide.value.trim();
   const laps = acquisitionNumber(fields.laps.value);
-  const nextNickname = analyte && Number.isSafeInteger(laps) && laps >= 0 ? `${analyte}@${laps}` : '';
+  const nextNickname = acquisitionNickname(fields.unknownNuclide.value, laps);
   if (fields.nickname.value === defaultNickname) fields.nickname.value = nextNickname;
   defaultNickname = nextNickname;
 

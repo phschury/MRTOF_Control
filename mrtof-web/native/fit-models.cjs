@@ -21,8 +21,12 @@
     throw new Error('Unknown fit model.');
   }
   function fullWidthHalfMaximum(model, p) {
+    return widthAtFraction(model, p, 0.5);
+  }
+  function widthAtFraction(model, p, fraction) {
+    if (!(fraction > 0 && fraction < 1)) throw Error('Invalid peak fraction.');
     if (!Object.hasOwn(models, model)) throw new Error('Unknown fit model.');
-    if (model === 'gaussianConstant') return 2.3548200450309493 * p.sigma;
+    if (model === 'gaussianConstant') return 2 * Math.sqrt(-2 * Math.log(fraction)) * p.sigma;
     // Trace the peak alone, in units of sigma, to avoid absolute-TOF
     // cancellation and amplitude underflow. Both hybrid peaks peak at center.
     const normalized = { center: 0, amplitude: 1, sigma: 1,
@@ -30,15 +34,15 @@
       rightSwitching: p.rightSwitching / p.sigma };
     function crossing(direction) {
       let inside = 0, outside = 1;
-      while (evaluate(model, direction * outside, normalized) > 0.5) {
+      while (evaluate(model, direction * outside, normalized) > fraction) {
         outside *= 2;
-        if (!Number.isFinite(outside)) throw new Error('Could not bracket the half-maximum crossing.');
+        if (!Number.isFinite(outside)) throw new Error('Could not bracket the peak crossing.');
       }
       // Bracket independently on each side; crossings may be outside the ROI.
       for (let i = 0; i < 160; i++) {
         const midpoint = inside + (outside - inside) / 2;
         if (midpoint === inside || midpoint === outside) break;
-        if (evaluate(model, direction * midpoint, normalized) > 0.5) inside = midpoint;
+        if (evaluate(model, direction * midpoint, normalized) > fraction) inside = midpoint;
         else outside = midpoint;
       }
       return inside + (outside - inside) / 2;
@@ -66,7 +70,7 @@
     if (!Number.isFinite(area) || area <= 0) return null;
     return Math.max(0, Math.min(1, 1 - 2*halfGaussian/area));
   }
-  const api = { models, evaluate, fullWidthHalfMaximum, degNonGaussianFraction };
+  const api = { models, evaluate, widthAtFraction, fullWidthHalfMaximum, degNonGaussianFraction };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.FitModels = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

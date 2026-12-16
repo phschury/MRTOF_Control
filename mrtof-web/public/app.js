@@ -1,4 +1,4 @@
-import {bindTrapKeys,bindAmplitudeInput,bindFrequencyInput} from './trap-voltages.js';
+import {initializeTrapScans,bindTrapKeys,bindAmplitudeInput,bindFrequencyInput} from './trap-voltages.js';
 import {afgDecimalValue,afgNames,afgConfiguration,afgStatus,formatAfgDecimal,populateAfgInputs} from './afg-status.js';
 import { acquisitionTimingOverrides, calibratedNoLapTime } from './acquisition.js';
 import {basicTimingSlots,vetoTimingSlots} from './calculator.js';
@@ -71,7 +71,9 @@ const preferenceIDs=Object.keys(connectionFields);
 const connectionIDs=preferenceIDs.filter(id=>!id.endsWith('Version'));
 const preferenceValues=()=>Object.fromEntries(connectionIDs.map(id=>[id,$(id).value.trim()]));
 const versionLabels={fpgaVersion:'FPGA',mrtofHvVersion:'MRTOF HV',dacVersion:'16-ch DAC',steererVersion:'Steerer',mcsVersion:'MCS'};
+const scans=initializeTrapScans(document.querySelector('[data-page="trap-voltages"]'));
 const versionController=createDeviceVersionController({
+ onVersionSaved:scans.setPreferences,
  fields:Object.fromEntries(Object.entries(versionLabels).map(([id,label])=>[id,{element:$(id),label}])),
  saveButton:savePreferencesButton,status:preferencesStatus,request,confirmChange:message=>window.confirm(message),
 });
@@ -146,7 +148,7 @@ document.querySelector('.trap-rf-controls').addEventListener('input',compareAfgs
 document.querySelector('.trap-rf-controls').addEventListener('change',compareAfgs);
 function applyAfgLimits(values){
  const next=afgConfiguration(values);
- if(afgConfig===next)return;
+ if(afgConfig===next){scans.setPreferences(values);return;}
  phaseStatus.textContent='';
  afgConfig=next;
  afgReadings={};
@@ -170,10 +172,11 @@ function applyAfgLimits(values){
   if(field.disabled||afgDecimalValue(field.value)>Number(limit))field.value='';
  }
  markPhase();
+ scans.setPreferences(values);
 }
 applyAfgLimits({});
 for(const trap of Object.keys(afgNames)){
- bindFrequencyInput($(trap+'-frequency'),compareAfgs);
+ bindFrequencyInput($(trap+'-frequency'),()=>{compareAfgs();scans.frequencyReady();});
  bindAmplitudeInput($(trap+'-v-afg'),compareAfgs);
 }
 $('afgRead').addEventListener('click',async()=>{
@@ -194,6 +197,7 @@ function showAfgReadings({configuration,readings},refresh=false){
   for(const [trap,data] of Object.entries(readings)){
    populateAfgInputs(trap,data,$,refresh);
   }
+  scans.frequencyReady();
   afgReadings=readings;
   markPhase();
   if(refresh)phaseStatus.textContent='';
@@ -243,6 +247,87 @@ preferencesForm.addEventListener('submit',event=>{
 });
 
 const session=await(await fetch('/api/session')).json();
+scans.setTimeZone(session.nodeTimeZone);
+const scanToggle=$('scanToggle'),scanStop=$('scanStop'),scanStatus=$('scanStatus');
+const simulation=session.mode==='SIMULATION';
+let scanState,scanPending=false,acquisitionPath;
+export function updateScanFolder(path){
+ acquisitionPath=path;
+ if(!scanState?.running)scans.setFolder(path,session.nodePlatform);
+}
+
+function lockScanControls(locked){
+ if(locked){
+  for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
+  // Lock containers so independently disabled inputs retain their original state.
+  const targets=document.querySelectorAll(
+   '.mcs-spectrum-panel, .system-page:not([data-page="trap-voltages"]), '+
+   '[data-page="trap-voltages"] > :not(#trapScanSettings):not(.trap-footer), '+
+   '.trap-footer > :not(.trap-actions), #trapDefineDac, '+
+   '#trapScanSettings > :not(.scan-run):not(.scan-axes):not(#scanPlot)');
+  for(const target of targets){
+   if(target.inert)continue;
+   target.inert=true;
+   target.dataset.scanLocked='';
+  }
+ }else{
+  for(const target of document.querySelectorAll('[data-scan-locked]')){
+   target.inert=false;
+   delete target.dataset.scanLocked;
+  }
+ }
+}
+
+function showScan(state){
+ if(scanState && state.revision<=scanState.revision)return;
+ const running=state.running;
+ if(running!==Boolean(scanState?.running))lockScanControls(running);
+ scanState=state;
+ scans.setProgress(state);
+ $('scanCountdown').textContent=state.remaining!=null?' · '+state.remaining+' s':'';
+ $('scanBanner').hidden=!running;
+ scanToggle.textContent=running?'Stop Scan':'Start Scan';
+ scanToggle.dataset.running=String(running);
+ scanStatus.dataset.error='false';
+ if(running){
+  $('scanProgress').textContent=state.mode+' · '+state.label+' · '+state.value+' '+state.unit+
+    ' · '+state.point+' / '+state.count;
+  scanStatus.textContent=state.phase+' · Acquisition and scan settings locked. Plot axes remain adjustable.';
+ }else{
+  if(acquisitionPath!==undefined)scans.setFolder(acquisitionPath,session.nodePlatform);
+  const restored=Number.isFinite(state.value)?' · Restored '+state.label+' to '+state.value+' '+state.unit:'';
+  scanStatus.textContent=state.reason ? 'Scan '+state.reason+restored+(state.path?' · '+state.path:'') :
+   (simulation?'Simulation · Writes simulated data to file.':'Live scan · Changes hardware and restores the initial setting.');
+ }
+ if(state.alert){
+  scanStatus.dataset.error='true';
+  scanStatus.textContent=state.alert;
+  if(state.revision>session.scan.revision)window.alert(state.alert);
+ }
+}
+
+async function toggleScan(){
+ if(scanPending)return;
+ scanPending=true;
+ scanToggle.disabled=scanStop.disabled=true;
+ try{
+  const state=scanState.running?await request('scan/stop',{id:scanState.id}):
+    await request('scan/start',{...scans.configuration(simulation),live:!simulation});
+  showScan(state);
+ }catch(error){
+  scanStatus.dataset.error='true';
+  scanStatus.textContent=error.message;
+  if(error.diagnostic?.code==='SCAN_ROI_REQUIRED')window.alert(error.message);
+ }finally{
+  scanPending=false;
+  scanToggle.disabled=scanStop.disabled=false;
+ }
+}
+scanToggle.addEventListener('click',toggleScan);
+scanStop.addEventListener('click',()=>{if(scanState.running)void toggleScan();});
+scanToggle.disabled=false;
+showScan(session.scan);
+
 const mountForm=$('dataServerMountForm');
 const mountInput=$('dataServerMountPoint');
 const checkMountButton=$('checkDataServerMount');
@@ -720,17 +805,20 @@ function readTime(timestamp){
  const pad=value=>String(value).padStart(2,'0');
  return `${pad(date.getDate())}-${month}-${date.getFullYear()} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
+const readMapping=[...basicTimingSlots,...vetoTimingSlots];
+function readTimingValues(ticks,reference){
+ const values=Object.fromEntries(Object.keys(reference.timings).map(name=>[name,null]));
+ readMapping.forEach((name,i)=>{values[name]=ticks[i]/200;});
+ return values;
+}
 async function showReadback({words,ip,port,mode,timestamp},reference,remembered=false){
  const readback=chartFromReadback(words,reference.outputs);
- const values=Object.fromEntries(Object.keys(reference.timings).map(name=>[name,null]));
- const mapping=[...basicTimingSlots,...vetoTimingSlots];
- mapping.forEach((name,i)=>{values[name]=readback.ticks[i]/200;});
  const label=`${ip}:${port}`;
- await plotTiming(chart,timingDiagram(readback,mapping),'fpga:'+label,lptRoles);
+ await plotTiming(chart,timingDiagram(readback,readMapping),'fpga:'+label,lptRoles);
  $('chartTitle').textContent=remembered?'Timing Signals (Remembered)':'Timing Signals (Read back)';
  $('chartNote').textContent=`Timing registers, output masks and XOR polarity read from ${label} (${mode}). Staged memory; active output state is not verified.`;
  $('readStatus').textContent=`Last read from ${ip} at ${readTime(timestamp)}`;
- readTimings=values;
+ readTimings=readTimingValues(readback.ticks,reference);
  renderFpgaTimings($('fpgaTimings'),readTimings,reference.timings);
  return readback;
 }
@@ -755,7 +843,27 @@ async function saveToFile(){
  stagedSnapshot=null;
  message('Parameters calculated and saved to settings.json.');
 }
+async function showAcquisitionRead(data){
+ const {ip,port,timestamp}=data.acquisitionRead;
+ const selected=target();
+ if(ip!==selected.ip||port!==selected.port)return;
+ const durations=durationsFromTicks(data.ticks);
+ // Only acquisition overrides change. Preserve unrelated edits and defaults.
+ for(const name of ['FT1eje2DT','FT2eje2DT2','FT1eje2MTinj','FT2eje2MTinj','FT1eje2MTeje','FT2eje2MTeje']){
+  const input=$(name);
+  if(!Number.isFinite(durations[name]))continue;
+  input.value=durations[name];
+  input.classList.remove('pending-write','unrecovered');
+ }
+ invalidate();
+ readTimings=readTimingValues(data.ticks,data);
+ $('readStatus').textContent='Acquisition timing verified at '+ip+' at '+readTime(timestamp);
+ $('readError').hidden=true;
+ await display(data);
+ message('Acquisition timing registers verified. Output routing and polarity were not read.');
+}
 async function load(remember=false,remote){
+ if(remote?.acquisitionRead)return showAcquisitionRead(remote);
  const data=remote??await request(remember ? 'parameters?restore=1' : 'parameters');
  const edited=new Set(remote?[...durationInputs,alignRF].filter(input=>input.classList.contains('pending-write')):[]);
  const {Ma,rfoff2eje,FTrfclk,alignRF:alignmentEnabled,swapLptRoles,...physical}=data.parameters;
@@ -967,6 +1075,7 @@ function applyQueuedTiming(){
 }
 
 export function receiveControlUpdate({key,value,origin}){
+ if(key==='scan'){showScan(value);return;}
  if(origin===controlClient){
   if(key==='preferences')applyAfgLimits(value);
   if(key==='timing')queuedTiming=null;

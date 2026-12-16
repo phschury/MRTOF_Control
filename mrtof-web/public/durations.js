@@ -5,6 +5,14 @@ export function roundTimingInput(name,value){
  return ticks===0 ? 0 : Math.sign(value)*ticks/200;
 }
 
+// Flat-trap ejection to MRTOF opening, in TAG order. Subtract integer
+// edges before converting to µs, including an opening across the cycle end.
+export function fpgaEjectionTimes(ticks){
+ const period=ticks[0];
+ return [[28,34],[38,44]].map(([start,end])=>
+  ((ticks[end]-ticks[start]+period)%period)/200);
+}
+
 // Inverse of identifiable relationships in the basic Python register profile.
 // These are quantized effective durations, not a recovery of original input precision.
 export function durationsFromTicks(ticks){

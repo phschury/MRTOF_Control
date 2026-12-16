@@ -6,6 +6,11 @@ export function acquisitionNumber(value) {
   return Number(value);
 }
 
+export function acquisitionNickname(nuclide, laps) {
+  const analyte = nuclide.trim().replace(/[:;]/g, '-');
+  return analyte && Number.isSafeInteger(laps) && laps >= 0 ? `${analyte}@${laps}` : '';
+}
+
 export function nextRunFromMcsFilename(filename) {
   const match = /_(\d+)(?:\.(?:mpa|lst))?$/i.exec(filename);
   if (!match) return undefined;

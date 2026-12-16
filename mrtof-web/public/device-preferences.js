@@ -1,5 +1,5 @@
 // Version changes are independent of unsaved edits to IP and port fields.
-export function createDeviceVersionController({fields,saveButton,status,request,confirmChange}) {
+export function createDeviceVersionController({fields,saveButton,status,request,confirmChange,onVersionSaved}) {
  const entries=Object.entries(fields);
  const saved=Object.fromEntries(entries.map(([id,{element}])=>[id,element.value]));
  let busy=false;
@@ -33,6 +33,7 @@ export function createDeviceVersionController({fields,saveButton,status,request,
    const {devicePreferences}=await request('device-preferences',{versionChange:{field:id,value,confirmed:true}});
    if(devicePreferences?.[id]!==value)throw Error('The server did not confirm the requested version.');
    synchronize(devicePreferences);
+   onVersionSaved?.(devicePreferences);
    status.textContent=label+' version saved on the server.';
   }catch(error){
    element.value=previous;

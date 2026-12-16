@@ -115,6 +115,10 @@ test('DEG true FWHM, MRP and non-Gaussian excess area agree with independent int
   const expected=half(.07)+half(.1);
   assert.ok(Math.abs(r.params.fwhm.value-expected)<1e-6);
   assert.ok(Math.abs(r.metrics.mrp-center/(2*expected))<1);
+  const tenth=t=>t/2+sigma*sigma*Math.log(10)/t;
+  assert.ok(Math.abs(r.metrics.fwtm-tenth(.07)-tenth(.1))<1e-6);
+  assert.ok(r.metrics.fwtmSigma>0&&r.metrics.mrpTenthSigma>0);
+  assert.ok(Math.abs(r.metrics.mrpTenth-center/(2*r.metrics.fwtm))<1);
   // Independent analytic derivative of each DEG half-width.
   const p=Object.fromEntries(Object.entries(r.params).map(([k,v])=>[k,v.value]));
   const w=p.fwhm,k=Math.sqrt(2*Math.LN2);
@@ -201,6 +205,17 @@ test('Expand ROI uses one plain drag, preserves the old interval and supports Es
  expandButton.events.click();
  plot.events.pointerdown(event(80,false));plot.events.pointerup(event(120,false));
  assert.deepEqual(changes[1],[[100.6,103.5],[101,103.5]]);
+});
+
+test('only the fixed simulated plot accepts a scan ROI without spectrum data',()=>{
+ for(const [mode,localRoi,expected] of [['simulation',false,[101,103]],['simulation',true,null],['live',false,null]]){
+  const elements=spectrumElements(),{plot}=elements;
+  const ui=createMcsFitUI({...elements,localRoi,redraw(){}});
+  ui.update({...state(),mode,spectrum:null,roi:null});
+  plot.events.pointerdown(event(120));
+  plot.events.pointerup(event(320));
+  assert.deepEqual(ui.roi,expected);
+ }
 });
 
 test('ROI drag blocks wheel zoom in either direction until release or cancellation',()=>{
@@ -299,7 +314,7 @@ test('detached spectrum fits and zooms locally while following the cached spectr
  const main=spectrumElements(),popup=spectrumElements(),detachButton={events:{},focus(){},
   addEventListener(name,fn){this.events[name]=fn;}};
  const opened=[],posts=[];
- const scaleButton={...detachButton,events:{}};
+ const scaleButton={...detachButton,events:{}},modeButton={...detachButton,events:{}};
  main.plot.ownerDocument.defaultView={open(...args){opened.push(args);return {focus(){}};}};
  let cached={...state(),version:1,roi:[100,101],range:[100,104]};
  const fetcher=async(url,options)=>{
@@ -312,7 +327,7 @@ test('detached spectrum fits and zooms locally while following the cached spectr
  const mainView=initializeMcsPlot({...config,plot:main.plot,status:{},selector:{addEventListener(){}},
   fitControls:{...main,detachButton}});
  const popupView=initializeMcsPlot({...config,plot:popup.plot,status:{},detachedSpectrum:true,
-  fitControls:{...popup,scaleButton}});
+  fitControls:{...popup,scaleButton,modeButton}});
  await ready();
  main.plot.events.contextmenu(event(120,false));
  assert.equal(main.menu.hidden,false);
@@ -343,6 +358,22 @@ test('detached spectrum fits and zooms locally while following the cached spectr
  await Promise.all([mainView.refresh(),popupView.refresh()]);
  assert.deepEqual(popup.plot.layout.xaxis.range,[101,104]);
  assert.equal(popup.plot.layout.yaxis.type,'log');
+ popup.plot.events.contextmenu(event(120,false));
+ assert.equal(modeButton.textContent,'Point mode');
+ modeButton.events.click();
+ await ready();
+ assert.equal(popup.menu.hidden,true);
+ assert.equal(popup.plot.data[0].mode,'markers');
+ assert.equal(popup.plot.data[1].mode,'lines');
+ assert.equal(main.plot.data[0].mode,'lines');
+ assert.deepEqual(popup.plot.layout.xaxis.range,[101,104]);
+ assert.equal(popup.plot.layout.yaxis.type,'log');
+ popup.plot.events.contextmenu(event(120,false));
+ assert.equal(modeButton.textContent,'Line mode');
+ modeButton.events.click();
+ await ready();
+ assert.equal(popup.plot.data[0].mode,'lines');
+ assert.equal(popup.plot.data[0].error_y,undefined);
  popup.plot.events.contextmenu(event(120,false));
  assert.equal(scaleButton.textContent,'Linear scale');
  scaleButton.events.click();

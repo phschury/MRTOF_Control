@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,rm,symlink,realpath,readdir} from 'node:fs/promises';
+import {mkdir,rename,mkdtemp,readFile,rm,symlink,realpath,readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {prepareRunPanel,panelPathParts} from '../acquisition-png.js';
@@ -60,3 +60,23 @@ test('slow SMB check returns a warning and cannot initiate a late write',async t
  await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(await readdir(base),[]);
 });
+
+for(const replace of [false,true]){
+ test(replace?'rejects a different directory with matching folded case':'accepts SMB canonical case for the same directory',async t=>{
+  const {base,settings}=await fixture(t);
+  const stored=join(base,'Data');
+  const verify=async path=>{
+   if(path!==join(base,'data'))return realpath(path);
+   await rename(path,join(base,'original'));
+   if(replace)await mkdir(stored);
+   else await rename(join(base,'original'),stored);
+   return stored;
+  };
+  const result=await prepareRunPanel(settings,listPath,png,{verify});
+  assert.equal(result.warning,replace);
+  if(replace){
+   assert.match(result.message,/Output directory changed/);
+   assert.deepEqual(await readdir(stored),[]);
+  }else assert.deepEqual(await readFile(join(stored,'261215/runs/1Rb87@10_1.png')),image);
+ });
+}

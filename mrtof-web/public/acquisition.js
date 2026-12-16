@@ -76,6 +76,30 @@ export function parseNubase(text) {
   return entries;
 }
 
+export function parseIonLabel(value) {
+  const name = value.trim();
+  const suffix = name.match(/\++$/)?.[0] ?? '';
+  if (suffix.length > 3) throw Error('Use +, ++ or +++ for the charge state.');
+  return {formula: name.slice(0, name.length - suffix.length).trim(), charge: suffix.length || 1};
+}
+
+// Compare molecule labels independently of separators, term order and explicit unit counts.
+export function ionLabelKey(formula,charge) {
+  const terms = formula.toLowerCase().split(/[:;]/).map(term =>
+    term.trim().replace(/^\d+/, count => Number(count) === 1 ? '' : String(Number(count))));
+  return JSON.stringify([terms.sort(),charge]);
+}
+
+export function formatComposition(formula) {
+ // Show the isotope and atom count for each term of the validated formula.
+ return formula.split(/[:;]/).map(part=>{
+  const [,count,symbol,mass]=part.trim().match(/^(\d*)([A-Za-z]{1,3})(\d+[A-Za-z]?)$/);
+  const element=symbol[0].toUpperCase()+symbol.slice(1).toLowerCase();
+  const atoms=Number(count||1);
+  return '<sup>'+mass+'</sup>'+element+(atoms>1?'<sub>'+atoms+'</sub>':'');
+ }).join('');
+}
+
 export function lookupIon(entries, formula, charge, chargeSource) {
   if (!Number.isSafeInteger(charge) || charge < 1) {
     if (chargeSource) {
@@ -111,10 +135,47 @@ export function calibratedNoLapTime({referenceTime, referenceLaps, bValue, noLap
   return noLapTime;
 }
 
+// Use the same full-precision flight and opening times as Data Acquisition.
+function acquisitionIonTiming(ion,globalIon,noLapTime,laps,bValue,position) {
+  const scale = Math.sqrt(ion.massToCharge / globalIon.massToCharge);
+  const b = bValue * scale;
+  const flightTime = (noLapTime + laps * bValue) * scale;
+  const relativeTof = b * position;
+  return {b,flightTime,relativeTof,offset:flightTime - relativeTof};
+}
+
+// Show, Make ROI and server-side repositioning use the same calibration.
+export function predictSpectrumIon(masses,ion,channel,timingReference,acquisitionDefaults={},mcsEjectionTimes) {
+  if(!timingReference)throw new Error('Set Global Reference Timings before predicting ToF.');
+  const globalIon=lookupIon(masses,timingReference.ion??defaultAcquisitionNuclide,
+   timingReference.charge??1,'Global Reference Timings');
+  const role=tagIonRoles(acquisitionDefaults.tag0Role)[channel];
+  const tagFields=role==='reference'?'reference':'unknown';
+  const tagIon=lookupIon(masses,acquisitionDefaults[tagFields+'Nuclide']??defaultAcquisitionNuclide,
+   acquisitionDefaults[tagFields+'Charge']??1,`Acquisition ${tagFields} ion for tag ${channel}`);
+  const setupLaps=acquisitionDefaults.laps??defaultAnalyteLaps;
+  const noLapTime=calibratedNoLapTime(timingReference);
+  const {bValue}=timingReference;
+  let ejectionTime=mcsEjectionTimes?.[channel];
+  const fallback=!Number.isFinite(ejectionTime)||ejectionTime<=0;
+  if(fallback){
+   const position=acquisitionDefaults[tagFields+'Position']??defaultRelativePosition;
+   if(!Number.isFinite(position)||position<relativePositionLimits.min||position>relativePositionLimits.max)
+    throw Error('Check the '+role+' Relative Position in Data Acquisition.');
+   ejectionTime=acquisitionIonTiming(tagIon,globalIon,noLapTime,setupLaps,bValue,position).offset;
+  }
+  const prediction=predictIonTof({
+   setupLaps,bValue,noLapTime,ejectionTime,
+   massToCharge:ion.massToCharge,globalMassToCharge:globalIon.massToCharge,
+   tagMassToCharge:tagIon.massToCharge,t0:acquisitionDefaults.t0??defaultTofOffsetUs,
+  });
+  return {...prediction,acquisitionRole:fallback?role:null};
+}
+
 // Use the ion assigned to the plotted TAG as Analyzer calcme2's reference.
 // Times are in µs.
 export function predictIonTof({massToCharge, tagMassToCharge, globalMassToCharge,
-  noLapTime, setupLaps, tagPosition, bValue, t0}) {
+  noLapTime, setupLaps, ejectionTime, bValue, t0}) {
   if (!Number.isSafeInteger(setupLaps) || setupLaps < 0) {
     throw new Error('Enter a nonnegative whole number of Analyte laps.');
   }
@@ -122,19 +183,22 @@ export function predictIonTof({massToCharge, tagMassToCharge, globalMassToCharge
       Math.min(massToCharge, tagMassToCharge, globalMassToCharge, bValue) <= 0) {
     throw new Error('Complete Global Reference Timings before predicting ToF.');
   }
-  if (!Number.isFinite(tagPosition) ||
-      tagPosition < relativePositionLimits.min || tagPosition > relativePositionLimits.max) {
-    throw new Error('Enter a valid Relative Position for the plotted TAG’s ion before predicting ToF.');
+  if (!Number.isFinite(ejectionTime) || ejectionTime <= 0) {
+    throw new Error('No valid ejection time. Check Timing Controls and Data Acquisition.');
   }
   const tagScale = Math.sqrt(tagMassToCharge / globalMassToCharge);
   const tagB = bValue * tagScale;
   const tagTof = noLapTime * tagScale + setupLaps * tagB;
-  const ejectionTime = tagTof - tagPosition * tagB;
   const scale = Math.sqrt(massToCharge / tagMassToCharge);
   const lapTime = tagB * scale;
   const zeroLapAtEjection = (tagTof - setupLaps * tagB) * scale - t0;
-  const laps = Math.max(0, Math.ceil((ejectionTime - zeroLapAtEjection) / lapTime));
-  const tof = (tagTof - t0) * scale + t0 + (laps - setupLaps) * lapTime;
+  let laps = Math.max(0, Math.ceil((ejectionTime - zeroLapAtEjection) / lapTime));
+  let tof = (tagTof - t0) * scale + t0 + (laps - setupLaps) * lapTime;
+  // Allow at least 10% of the predicted ion's lap time after the FPGA opens.
+  if (tof < ejectionTime + 0.1 * lapTime) {
+    laps++;
+    tof += lapTime;
+  }
   if (!Number.isSafeInteger(laps) || !Number.isFinite(tof) || tof <= 0) {
     throw new Error('The calibration did not yield a valid predicted ToF.');
   }
@@ -183,13 +247,10 @@ export function calculateAcquisition({
   }
 
   const ratio = Math.sqrt(unknownIon.massToCharge / referenceIon.massToCharge);
-  const referenceScale = Math.sqrt(referenceIon.massToCharge / globalIon.massToCharge);
-  const unknownScale = Math.sqrt(unknownIon.massToCharge / globalIon.massToCharge);
-  const referenceB = bValue * referenceScale;
-  const unknownB = bValue * unknownScale;
-  const globalFlightTime = zeroLapTime + laps * bValue;
-  const referenceFlightTime = globalFlightTime * referenceScale;
-  const unknownTime = globalFlightTime * unknownScale;
+  const {b:referenceB,flightTime:referenceFlightTime,relativeTof:referenceRelativeTof,offset:referenceOffset} =
+    acquisitionIonTiming(referenceIon,globalIon,zeroLapTime,laps,bValue,referencePosition);
+  const {b:unknownB,flightTime:unknownTime,relativeTof:unknownRelativeTof,offset:unknownOffset} =
+    acquisitionIonTiming(unknownIon,globalIon,zeroLapTime,laps,bValue,unknownPosition);
   const referenceAtLaps = referenceFlightTime - t0;
   const factor = referenceAtLaps / Math.sqrt(referenceIon.massToCharge);
   if (factor <= 0) {
@@ -199,10 +260,6 @@ export function calculateAcquisition({
   const edgeMarginAdjusted = blind >= edgeMarginLimit;
   const effectiveEdgeMargin = edgeMarginAdjusted ? Math.max(0, edgeMarginLimit - 0.5) : blind;
 
-  const referenceRelativeTof = referenceB * referencePosition;
-  const unknownRelativeTof = unknownB * unknownPosition;
-  const referenceOffset = referenceFlightTime - referenceRelativeTof;
-  const unknownOffset = unknownTime - unknownRelativeTof;
   const refLow = referenceOffset + effectiveEdgeMargin;
   const refHigh = referenceOffset + referenceB - effectiveEdgeMargin;
   const unknownLow = unknownOffset + effectiveEdgeMargin;

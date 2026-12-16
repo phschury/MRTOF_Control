@@ -8,7 +8,7 @@ import {createApp} from '../server.js';
 import {createDeviceVersionController} from '../public/device-preferences.js';
 import {coveringMount,parseLinuxMountInfo} from '../data-server-storage.js';
 import {calculateAcquisition} from '../public/acquisition.js';
-import {nextRunFromMcsFilename,stepAcquisitionNumber} from '../public/acquisition-numbers.js';
+import {acquisitionNickname,nextRunFromMcsFilename,stepAcquisitionNumber} from '../public/acquisition-numbers.js';
 
 const legacy={ip:'192.0.2.10',port:'4001',mrtofHvIP:'192.0.2.11',mrtofHvPort:'',
  dacIP:'192.0.2.12',dacPort:'5001',steererIP:'',steererPort:'',mcsIP:'192.0.2.13',mcsPort:''};
@@ -396,6 +396,12 @@ test('version dropdown confirmation cancels or immediately saves only the chosen
  assert.equal(dac.value,'350V');assert.match(status.textContent,/mock save failure/);
  controller.synchronize({dacVersion:'140V'});
  assert.equal(dac.value,'140V');
+});
+
+test('default acquisition nicknames replace all molecular separators', () => {
+  assert.equal(acquisitionNickname('2C12:O16', 100), '2C12-O16@100');
+  assert.equal(acquisitionNickname('C12;O16;H1', 50), 'C12-O16-H1@50');
+  assert.equal(acquisitionNickname('Rb85', 100), 'Rb85@100');
 });
 
 test('MCS startup advances the trailing run number by one', () => {

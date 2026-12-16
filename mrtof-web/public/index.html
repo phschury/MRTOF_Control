@@ -2,8 +2,8 @@
 <section class="mcs-spectrum-panel" aria-labelledby="mcsSpectrumTitle">
   <div class="mcs-spectrum-heading">
     <h2 id="mcsSpectrumTitle">MCS Spectrum</h2>
-    <label for="mcsSpectrumChannel">Spectrum
-      <select id="mcsSpectrumChannel"><option value="0">TAG0</option><option value="1">TAG1</option></select>
+    <label for="mcsSpectrumChannel">Analyze
+      <select id="mcsSpectrumChannel"><option value="auto">Auto (TAG0)</option><option value="0">TAG0</option><option value="1">TAG1</option></select>
     </label>
     <button id="mcsReadNow" type="button">Read now</button>
     <div id="mcsAcquisitionStatus" class="mcs-acquisition-status">
@@ -32,6 +32,7 @@
       </div>
       <div id="mcsFitMenu" class="mcs-context-menu mcs-fit-menu" role="menu" aria-label="Spectrum options" hidden>
         <button id="mcsToggleSpectrumScale" type="button" role="menuitem">Log scale</button>
+        <button id="mcsToggleSpectrumMode" type="button" role="menuitem">Point mode</button>
         <span class="mcs-roi-hint">Ctrl-drag to select ROI</span>
         <button id="mcsDetachSpectrum" type="button" role="menuitem">Detach plot</button>
         <button id="mcsExpandRoi" type="button" role="menuitem">Expand ROI</button>
@@ -70,6 +71,10 @@
   <a href="#timing-controls">Timing Controls</a>
   <a href="#preferences">Preferences</a>
 </nav>
+<div id="scanBanner" hidden>
+  <span id="scanProgress"></span>
+  <button type="button" id="scanStop">Stop Scan</button>
+</div>
 </header>
 <div id="systemContent" class="system-content" role="region" aria-label="Selected control page" tabindex="0">
 <section class="system-page" data-page="preferences" aria-labelledby="preferences-heading" hidden>
@@ -374,8 +379,45 @@
       <p class="note" id="trapPresetStatus" role="status">Yellow voltage fields are unsent. Press Enter in an edited field to write it.</p>
     </div>
     <div class="trap-actions">
+      <button id="trapParameterScans" type="button" aria-expanded="false" aria-controls="trapScanSettings">Parameter Scans</button>
       <button id="trapDefineDac" type="button" aria-haspopup="dialog">Define DAC Connections</button>
     </div>
+  </div>
+  <div id="trapScanSettings" role="group" aria-label="Single-parameter scan" hidden>
+    <div class="scan-filters">
+      <div class="scan-type" role="radiogroup" aria-label="Parameter type">
+        <label><input type="radio" name="trapScanType" value="dc" checked>DC</label>
+        <label><input type="radio" name="trapScanType" value="rf">RF</label>
+      </div>
+      <label>State<select id="scanState"></select></label>
+      <label hidden>Trap<select id="scanTrap">
+        <option value="analyte">Analyte</option>
+        <option value="flat">Flat</option>
+        <option value="reference">Reference</option>
+      </select></label>
+      <label>Parameter<select id="scanParameter"></select></label>
+    </div>
+    <div class="scan-range">
+      <label>Lower limit <span>(V)</span><input id="scanLower" aria-describedby="scanBounds" type="text" inputmode="decimal" autocomplete="off" spellcheck="false"></label>
+      <label>Upper limit <span>(V)</span><input id="scanUpper" aria-describedby="scanBounds" type="text" inputmode="decimal" autocomplete="off" spellcheck="false"></label>
+      <label>Step size <span>(V)</span><input id="scanStep" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" min="0"></label>
+      <label>Time per step (s)<span id="scanCountdown"></span><input id="scanTime" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" min="0" title="Accumulation time at each setting in seconds"></label>
+      <label>Settling Time (s)<input id="scanSettling" type="text" inputmode="decimal" value="0.50" min="0" autocomplete="off" spellcheck="false" title="The first point always settles for five seconds."></label>
+    </div>
+    <p class="note" id="scanBounds" role="status"></p>
+    <div class="scan-output">
+      <label>Output folder<input id="scanFolder" type="text" autocomplete="off" spellcheck="false"></label>
+      <label>Filename<input id="scanFilename" type="text" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <div class="scan-run">
+      <button type="button" id="scanToggle" disabled>Start Scan</button>
+      <span id="scanStatus" role="status"></span>
+    </div>
+    <div class="scan-axes">
+      <label>Left axis<select id="scanLeft"></select></label>
+      <label>Right axis<select id="scanRight"></select></label>
+    </div>
+    <div id="scanPlot" role="img" aria-label="Parameter scan plot"></div>
   </div>
   <dialog id="trapDacDialog" class="trap-preset-dialog trap-dac-dialog" aria-labelledby="trapDacTitle">
     <h2 id="trapDacTitle">Define DAC Connections</h2>

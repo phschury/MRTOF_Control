@@ -4,13 +4,22 @@ import {EventEmitter} from 'node:events';
 import {mkdtemp, readFile, writeFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {readMcsState, decodeMcsSettings, decodeMcsAcquisitionStatus, prepareMcsAcquisition, readMcsSpectrum, startMcsAcquisition, stopMcsAcquisition} from '../mcs.js';
+import {readScanStatus,readScanSettings,readScanRoi,readMcsState, decodeMcsSettings, decodeMcsAcquisitionStatus, prepareMcsAcquisition, readMcsSpectrum, startMcsAcquisition, stopMcsAcquisition} from '../mcs.js';
 import {createApp} from '../server.js';
 import {compile} from '../protocol.js';
 import {enableSpectrumPan, initializeMcsPlot, markerLabelOffsets, MCS_VIEW_REFRESH_MS, spectrumTrace, spectrumCountRange, rateContextRegion, rateTraces, rateHoverValue, rateHistoryCsv} from '../public/mcs-spectrum.js';
 import {createMcsMonitor,createMcsRateHistory,MCS_REFRESH_MS} from '../mcs-monitor.js';
 import {readMrtofTemperature} from '../temperature-monitor.js';
-import {acquisitionTimingOverrides, memoHeader} from '../public/acquisition.js';
+import {acquisitionTimingOverrides, memoHeader, predictIonTof} from '../public/acquisition.js';
+
+test('ToF adds one lap only below 10% of the predicted ion’s b after FPGA ejection',()=>{
+ // The reference b is 10 µs, the predicted ion's b is 20 µs.
+ const predict=ejectionTime=>predictIonTof({massToCharge:100,tagMassToCharge:25,globalMassToCharge:25,
+  noLapTime:5,setupLaps:20,ejectionTime,bValue:10,t0:0.5});
+ assert.deepEqual(predict(207.505),{laps:11,tof:229.5});
+ assert.deepEqual(predict(207.500),{laps:10,tof:209.5});
+ assert.deepEqual(predict(207.495),{laps:10,tof:209.5});
+});
 
 test('acquisition timings scale PDT and injection close by the ion assigned to each TAG', () => {
  const input={MTinjW:200,MTinjW2:250};
@@ -403,10 +412,23 @@ test('MCS route uses saved settings, needs a token, and is isolated in simulatio
   assert.match(commentCommands[2],new RegExp(' P:'+timing.parameters.M_Period+'$'));
   assert.deepEqual(fpgaCommands,[]);
   assert.equal(starts.length,1);
+  const updates=[];
+  const stream=Object.assign(new EventEmitter(),{writeHead(){},write(text){
+   if(text.startsWith('event: control'))updates.push(JSON.parse(text.split('data: ')[1]));
+  }});
+  await live.listeners('request')[0]({url:'/api/acquisition/events?controls=1',method:'GET',headers:{host:'localhost'}},stream);
   const startedWithRun=await request(live,'/api/mcs/start',token,{exec:true,setup:{...setup,run:1},timing});
   assert.equal(startedWithRun.status,200);
   assert.deepEqual(JSON.parse(startedWithRun.body),{listPath:setup.folder+setup.filename+'.lst',nextRun:2});
+  const timingUpdate=updates.find(change=>change.key==='timing');
+  assert.equal(timingUpdate.origin,undefined);
+  assert.equal(timingUpdate.value.acquisitionRead.ip,timing.ip);
+  assert.deepEqual(timingUpdate.value.ticks,preview.ticks);
+  assert.deepEqual(timingUpdate.value.parameters,timing.parameters);
   assert.deepEqual(starts[1].setup.commentCommands,commentCommands);
+  const sessionTimes=async()=>JSON.parse((await request(live,'/api/session')).body).mcsEjectionTimes;
+  const expectedTimes=[(preview.ticks[34]-preview.ticks[28])/200,(preview.ticks[44]-preview.ticks[38])/200];
+  assert.deepEqual(await sessionTimes(),expectedTimes);
   assert.deepEqual([...registers],compile(preview).map(({address,value})=>[address,value]));
   assert.equal(fpgaCommands.filter(command=>command==='Z00\r\n').length,1);
   assert.equal(starts.length,2);
@@ -415,6 +437,9 @@ test('MCS route uses saved settings, needs a token, and is isolated in simulatio
   const rejected=await request(live,'/api/mcs/start',token,{exec:true,setup:{...setup,run:2},timing});
   assert.equal(rejected.status,502);
   assert.match(JSON.parse(rejected.body).error,/FPGA readback differs/);
+  assert.deepEqual(await sessionTimes(),expectedTimes);
+  assert.equal(updates.filter(change=>change.key==='timing').length,1);
+  stream.emit('close');
   assert.equal(JSON.parse(rejected.body).nextRun,3);
   const restarted=createApp({settingsFile});
   assert.equal(JSON.parse((await request(restarted,'/api/session')).body).acquisitionDefaults.run,3);
@@ -493,7 +518,7 @@ test('nearby marker labels stagger vertically and return to center when zoomed a
  assert.deepEqual(markerLabelOffsets(markers,[95,105],800,400),[0,0,0]);
 });
 
-test('detached spectrum Show uses the plotted TAG role and keeps markers independently', async () => {
+test('detached spectrum Show uses the selected role independently of Analyze and keeps markers independently', async () => {
  const nubase=await readFile(new URL('../public/nubase_4.mas20.txt',import.meta.url),'utf8');
  let deleteMarker,capturedPointer;
  const plotEvents=new Map();
@@ -512,18 +537,20 @@ test('detached spectrum Show uses the plotted TAG role and keeps markers indepen
   parentElement:{getBoundingClientRect:()=>({left:0,top:0,width:600,height:400})},
   querySelector:()=>({focus(){},addEventListener:(_event,listener)=>{deleteMarker=listener;}}),
  };
- let submit,channel=1,version=0,globalReference={};
+ let toggleRole,submit,channel=1,version=0,globalReference={};
  let setup={tag0Role:'reference',laps:125,unknownNuclide:'Cs133',unknownCharge:1};
  const ionForm={
-  elements:{ion:{value:'2C12:O16'},charge:{value:'2'}},
+  elements:{ionRole:{addEventListener:(_,handler)=>{toggleRole=handler;}},ion:{value:'2C12:O16++'},makeRoi:{},roiWidth:{value:'0'}},
   querySelector:tag=>tag==='button'?button:output,
   addEventListener:(_event,listener)=>{submit=listener;},
  };
- const fetcher=async url=>{
+ let requestedRoi,mcsEjectionTimes=[16791,2545];
+ const fetcher=async (url,options)=>{
+  if(options?.method==='POST')requestedRoi=JSON.parse(options.body).rateRoi;
   if(url==='/nubase_4.mas20.txt')return {ok:true,text:async()=>nubase};
   const data=url==='/api/session'?{
    token:'test',acquisitionDefaults:setup,
-   mcsEjectionTimes:[16223,16223],
+   mcsEjectionTimes,
    timingReference:{...globalReference,referenceTime:16231.5156,referenceLaps:1000,bValue:16.216493,noLapTime:15.6226},
   }:{
    version:++version,mode:'live',channel,
@@ -534,19 +561,31 @@ test('detached spectrum Show uses the plotted TAG role and keeps markers indepen
  const {refresh}=initializeMcsPlot({plot,status:{},ionForm,ionMarkerMenu,detachedSpectrum:true,fetcher,schedule(){},
   plotly:{react:async(element,_traces,layout)=>{element.layout=layout;}}});
  await new Promise(resolve=>setImmediate(resolve));
- ionForm.elements.charge.value='0';
+ ionForm.elements.ion.value='2C12:O16++++';
  await submit({preventDefault(){}});
- assert.match(output.textContent,/Spectrum molecule .*Received 0/);
- ionForm.elements.charge.value='2';
+ assert.match(output.textContent,/charge state/);
+ ionForm.elements.ion.value='2C12:O16++';
  globalReference={ion:'Cs133',charge:0};
  await submit({preventDefault(){}});
  assert.match(output.textContent,/Global Reference Timings .*Cs133.*Received 0/);
  globalReference={};
+ ionForm.elements.ion.value='Rb85';
+ await submit({preventDefault(){}});
+ assert.match(output.textContent,/1035 laps · TAG0/);
+ assert.equal(channel,1);
+ toggleRole();
+ assert.equal(ionForm.elements.ionRole.textContent,'Analyte');
+ ionForm.elements.ion.value='2C12:O16++';
  setup.unknownCharge='1';
  await submit({preventDefault(){}});
  assert.match(output.textContent,/Acquisition unknown ion for tag 1 .*Cs133.*Received "1" as text/);
  setup.unknownCharge=1;
- await submit({preventDefault(){}});
+ const makeRoi=()=>submit({preventDefault(){},submitter:ionForm.elements.makeRoi});
+ await makeRoi();
+ assert.match(output.textContent,/positive ROI width/);
+ assert.equal(requestedRoi,undefined);
+ ionForm.elements.roiWidth.value='62.5';
+ await makeRoi();
  const [marker]=plot.layout.shapes;
  const [label]=plot.layout.annotations;
  assert.equal(label.text,'<sup>12</sup>C<sub>2</sub><sup>16</sup>O<sup>2+</sup>@323 laps');
@@ -558,28 +597,40 @@ test('detached spectrum Show uses the plotted TAG role and keeps markers indepen
  assert.equal(marker.x0,marker.x1);
  assert.ok(Math.abs(marker.x0-2549.568833)<1e-6);
  assert.match(output.textContent,/323 laps/);
+ assert.equal(requestedRoi.name,'2C12:O16++');
+ assert.equal(requestedRoi.action,'add');
+ assert.equal(requestedRoi.tag,1);
+ assert.equal(requestedRoi.role,'analyte');
+ assert.deepEqual(requestedRoi.range,[marker.x0-0.03125,marker.x0+0.03125]);
+ assert.match(output.textContent,/ROI added/);
+ await new Promise(resolve=>setImmediate(resolve)); // Finish the post-control refresh before switching TAGs.
+ await submit({preventDefault(){}});
+ assert.deepEqual(plot.layout.shapes,[marker]);
+ assert.deepEqual(plot.layout.annotations,[label]);
  globalReference={ion:'Rb85',charge:1};
  await refresh();
  assert.deepEqual(plot.layout.shapes,[marker]);
  channel=0;
  await refresh();
- assert.deepEqual(plot.layout.shapes,[]);
- assert.deepEqual(plot.layout.annotations,[]);
+ assert.deepEqual(plot.layout.shapes,[marker]);
+ toggleRole();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(ionForm.elements.ionRole.textContent,'Reference');
+ assert.equal(plot.layout.shapes.length,1);
  assert.equal(output.textContent,'');
  setup={...setup,laps:1035,unknownNuclide:'Rb85',unknownCharge:1,unknownPosition:0.5};
  ionForm.elements.ion.value='Rb85';
- ionForm.elements.charge.value='1';
  await submit({preventDefault(){}});
  assert.match(output.textContent,/1035 laps/);
  assert.equal(plot.layout.annotations[0].text,'<sup>85</sup>Rb<sup>+</sup>@1035 laps');
  assert.ok(Math.abs(plot.layout.shapes[0].x0-16799.092855)<1e-6);
  channel=1;
+ toggleRole();
  await refresh();
  assert.deepEqual(plot.layout.shapes,[marker]);
  await submit({preventDefault(){}});
  assert.equal(plot.layout.shapes.length,2);
- ionForm.elements.ion.value='o16;2c12';
- ionForm.elements.charge.value='2';
+ ionForm.elements.ion.value='o16;2c12++';
  await submit({preventDefault(){}});
  assert.equal(plot.layout.shapes.length,2);
  assert.equal(plot.layout.annotations.length,2);
@@ -611,19 +662,58 @@ test('detached spectrum Show uses the plotted TAG role and keeps markers indepen
  assert.deepEqual(plot.layout.annotations,[secondLabel]);
  await refresh();
  assert.deepEqual(plot.layout.annotations,[secondLabel]);
+ toggleRole();
+ mcsEjectionTimes=[16791,14846];
  setup={...setup,tag0Role:'analyte',referenceNuclide:'Cs133',referenceCharge:2,referencePosition:0.7};
  ionForm.elements.ion.value='Rb85';
- ionForm.elements.charge.value='1';
  await submit({preventDefault(){}});
  assert.equal(plot.layout.shapes.length,1);
  assert.match(output.textContent,/915 laps/);
  assert.ok(Math.abs(plot.layout.shapes[0].x0-14853.032854)<1e-6);
  assert.equal(plot.layout.annotations[0].y,0.75);
  channel=0;
+ toggleRole();
  await refresh();
  await submit({preventDefault(){}});
  assert.match(output.textContent,/1035 laps/);
  assert.ok(Math.abs(plot.layout.shapes[0].x0-16799.092855)<1e-6);
+ mcsEjectionTimes=[16807.215,14846];
+ await submit({preventDefault(){}});
+ assert.match(output.textContent,/1036 laps/);
+ assert.ok(Math.abs(plot.layout.shapes[0].x0-16815.309348)<1e-6);
+ mcsEjectionTimes=null;
+ await submit({preventDefault(){}});
+ assert.match(output.textContent,/1035 laps · Data Acquisition analyte ejection time/);
+ channel=1;
+ toggleRole();
+ await refresh();
+ await submit({preventDefault(){}});
+ assert.match(output.textContent,/915 laps · Data Acquisition reference ejection time/);
+ toggleRole();
+ mcsEjectionTimes=[16807.215,0];
+ setup.tag0Role='reference';
+ await submit({preventDefault(){}});
+ assert.match(output.textContent,/1035 laps · Data Acquisition analyte ejection time/);
+ await makeRoi();
+ assert.match(output.textContent,/ROI added .*Data Acquisition analyte/);
+ assert.equal(requestedRoi.range[0],plot.layout.shapes[0].x0-.03125);
+});
+
+test('ToF point mode shows independent bin errors and scales to visible error bars',()=>{
+ for(const channel of [0,1]){
+  const spectrum={channel,counts:[100,0,null,4,9],firstBinTimeNs:0,binWidthNs:1000};
+  const line=spectrumTrace(spectrum),points=spectrumTrace(spectrum,'markers');
+  assert.equal(line.mode,'lines');
+  assert.equal(line.line.shape,'hv');
+  assert.equal(points.mode,'markers');
+  assert.equal(points.line,undefined);
+  assert.equal(points.marker.color,line.line.color);
+  assert.deepEqual(points.error_y.array,[10,0,null,2,3]);
+  assert.deepEqual(points.x,line.x);
+  assert.deepEqual(points.y,line.y);
+  assert.deepEqual(spectrumCountRange(points,[.5,4],'linear'),[0,1.2*12]);
+  assert.equal(spectrumCountRange(points,[.5,3],'log')[1],Math.log10(1.2*6));
+ }
 });
 
 test('TOF count limits follow visible histogram steps on both scales',()=>{
@@ -937,12 +1027,12 @@ test('browser uses the server rate history and forwards TAG/range changes and Re
 
  plot.events.plotly_relayout({'xaxis.range[0]':16224,'xaxis.range[1]':16224.001});
  await ready();
- assert.deepEqual(posts.at(-1),{channel:1,range:[16224,16224.001]});
+ assert.deepEqual(posts.at(-1),{range:[16224,16224.001]});
  assert.deepEqual(ratePlot.data[0].y,[]);
  assert.deepEqual(ratePlot.data[1].y,[]);
  plot.events.plotly_relayout({'xaxis.autorange':true});
  await ready();
- assert.deepEqual(posts.at(-1),{channel:1,range:null});
+ assert.deepEqual(posts.at(-1),{range:null});
  selector.value='0';selector.events.change();await ready();
  assert.deepEqual(posts.at(-1),{channel:0});
  readButton.events.click();await ready();
@@ -1459,7 +1549,7 @@ test('spectrum reads preserve an active ROI and the actual newer viewport even b
  readAt++;version++;
  await refresh();await ready();
  assert.deepEqual(draws.at(-1).xaxis.range,[11,14]);
- assert.deepEqual(posts.at(-1),{channel:0,range:[11,14]});
+ assert.deepEqual(posts.at(-1),{range:[11,14]});
  assert.deepEqual(range,[11,14]);
  assert.equal(draws.at(-1).uirevision,revision);
  // A subsequent MCS read must keep the committed zoom.
@@ -1586,4 +1676,78 @@ test('spectrum pans horizontal pixel scrolls and leaves wheel zoom to Plotly',()
  frame();
  assert.deepEqual(moves.at(-1),[.25,[10,20]]);
  assert.equal(scroll({deltaY:16}),false);
+});
+
+test('TOF overlay shares settings and scales to the largest visible peak across tags',async()=>{
+ const mock=rangeMock(command=>command===':T:0:'?settingsBlock(5):
+  encodeCounts(command.startsWith(':D:0:0:')?[10,2,3,4]:[1,50,2,100],true));
+ const result=await readMcsSpectrum({ip:'127.0.0.1',port:6342},0,{...mock,includeBoth:true});
+ const traces=[spectrumTrace(result),spectrumTrace({...result,...result.overlay})];
+ assert.deepEqual(traces.map(t=>t.name),['TAG0','TAG1']);
+ assert.notEqual(traces[0].line.color,traces[1].line.color);
+ assert.deepEqual(spectrumCountRange(traces,traces[0].x.slice(0,2),'linear'),[0,60]);
+ assert.equal(spectrumCountRange(traces,null,'log')[1],Math.log10(120));
+});
+
+test('switching analysis TAG keeps both cached histograms and zoom during refresh',async()=>{
+ const mock=rangeMock(command=>command===':T:0:'?settingsBlock(5):
+  encodeCounts(command.startsWith(':D:0:0:')?[10,2,3,4]:[1,50,2,100],true));
+ const monitor=createMcsMonitor({live:true,getTarget:()=>({ip:'127.0.0.1',port:6342}),
+  reader:(target,channel)=>readMcsSpectrum(target,channel,{...mock,includeBoth:true})});
+ await monitor.poll();
+ const before=monitor.select({range:[8,8.002],roi:[8,8.001]});
+ const switched=monitor.select({channel:1});
+ assert.ok(switched.reading);
+ assert.deepEqual(switched.range,before.range);
+ assert.deepEqual(switched.roi,[8,8.001]);
+ assert.equal(switched.spectrum.channel,1);
+ assert.deepEqual(switched.spectrum.counts,[1,50,2,100]);
+ assert.deepEqual(switched.spectrum.overlay.counts,[10,2,3,4]);
+ assert.deepEqual(monitor.select({channel:0}).spectrum,before.spectrum);
+ monitor.stop();
+});
+
+test('fixed Analyze follows dominant counts until explicitly pinned, even to the current TAG',async()=>{
+ let counts=[[9,0],[1,100]];
+ const monitor=createMcsMonitor({live:true,getTarget:()=>({ip:'192.0.2.1',port:6342}),
+  reader:async(_,channel)=>({channel,counts:counts[channel],numberOfBins:2,firstBinTimeNs:0,
+   binWidthNs:1000,readAt:new Date().toISOString(),overlay:{channel:1-channel,counts:counts[1-channel]}})});
+ await monitor.poll();
+ assert.equal(monitor.snapshot().spectrum.channel,1);
+ assert.equal(monitor.select({range:[0,.5]}).channel,1); // exactly 90%
+ counts=[[10,0],[1,100]];
+ await monitor.poll();
+ assert.equal(monitor.snapshot().channel,0);
+ assert.equal(monitor.select({roi:[.5,1]}).channel,1);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(monitor.select({channel:1}).autoTag,false);
+ monitor.select({roi:null});
+ await monitor.poll();
+ assert.equal(monitor.snapshot().channel,1);
+ assert.equal(monitor.select({channel:'auto'}).channel,0);
+ await new Promise(resolve=>setImmediate(resolve));
+ counts=[[null,1],[100,100]];
+ await monitor.poll();
+ assert.equal(monitor.select({range:null}).channel,0);
+ assert.equal(monitor.snapshot().autoTag,true);
+});
+
+test('scan reads packed sweep counts and only the selected TAG interval',async()=>{
+ const target={ip:'192.0.2.1',port:6342};
+ const data=settingsBlock(10000);
+ data.write('scan.mpa',220);
+ const status=statusBlock(12.345);
+ status.writeDoubleBE(2**40+123,36);
+ const {connect,commands}=rangeMock(command=>command===':T:0:'?data:encodeCounts([7,8,9]),()=>status);
+ const sample=await readScanStatus(target,connect);
+ assert.equal(sample.sweeps,2**40+123);
+ assert.equal(sample.runtimeMs,12345);
+ status.writeDoubleBE(3,44);
+ assert.equal((await readScanStatus(target,connect)).running,false);
+ const settings=await readScanSettings(target,connect);
+ assert.equal(settings.filename,'scan.mpa');
+ const roi=[2345,2347].map(i=>(settings.firstBinTimeNs+i*settings.binWidthNs)/1000);
+ const bins=await readScanRoi(target,1,roi,settings,connect);
+ assert.deepEqual(bins.counts,[7,8,9]);
+ assert.equal(commands.at(-1),':D:0:1:2345:3');
 });

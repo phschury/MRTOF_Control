@@ -1,6 +1,6 @@
 import {join,win32} from 'node:path';
-import {mkdir,lstat,writeFile} from 'node:fs/promises';
-import {verifyDataDirectory} from './data-server-storage.js';
+import {writeFile} from 'node:fs/promises';
+import {ensureDataSubdirectory,verifyDataDirectory} from './data-server-storage.js';
 
 export function panelPathParts(listPath){
  const root=win32.parse(listPath).root;
@@ -21,18 +21,9 @@ async function smbDirectory(path,mount){
 }
 
 async function savePanel({base,mount,listPath,image,signal},verify=smbDirectory){
- let directory=await verify(base,mount);
  const parts=panelPathParts(listPath);
  const name=parts.pop();
- for(const part of parts){
-  signal?.throwIfAborted();
-  const child=join(directory,part);
-  try{await mkdir(child);}
-  catch(error){if(error.code!=='EEXIST')throw error;}
-  if(!(await lstat(child)).isDirectory())throw Error('Unsafe output directory: '+child);
-  directory=await verify(child,mount);
-  if(directory!==child)throw Error('Output directory changed during save.');
- }
+ const directory=await ensureDataSubdirectory(base,parts,mount,signal,verify);
  signal?.throwIfAborted();
  if(!image)throw Error('The browser could not capture the panel.');
  const path=join(directory,name);

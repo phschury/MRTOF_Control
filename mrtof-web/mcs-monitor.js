@@ -1,3 +1,4 @@
+import {analysisTag,createRoiRates} from './roi-rates.js';
 import {prepareMcsFit,runMcsFit,fitMcsResidual} from './mcs-fit.js';
 
 export const MCS_REFRESH_MS = 30000;
@@ -179,12 +180,17 @@ export function createMcsRateHistory() {
 // Own the MCS polling and rate history in the Node process, not a browser.
 export function createMcsMonitor({live, getTarget, reader, readTemperature, fitter=runMcsFit, schedule = setInterval, unschedule = clearInterval}) {
  const history = createMcsRateHistory();
- let channel = 0, range = null, roi = null, target = null, targetKey, geometry, spectrum, error = null, lastRuntimeMs = null;
+ let rates=createRoiRates();
+ let autoTag = true, channel = 0, range = null, roi = null, target = null, targetKey, geometry, spectrum, error = null, lastRuntimeMs = null;
  let reading = false, pending = false, active = false, stopped = false, timer, revision = 0, driftRevision = 0, version = 0, sourceEpoch = 0;
  let previousReadMs = null;
  let acquisition = null;
  const reset = () => { history.reset(); previousReadMs=null; revision++; driftRevision++; version++; };
  const resetDrift = () => { history.clearDrift(); previousReadMs=null; driftRevision++; version++; };
+ function promoteChannel(){
+    const {channel:oldChannel,counts,failedSegments,receivedBins,overlay,...shared} = spectrum;
+    spectrum = {...shared,...overlay,overlay:{channel:oldChannel,counts,failedSegments,receivedBins}};
+ }
  function syncTarget() {
   let next = null, targetError = null;
   if (live) {
@@ -192,6 +198,8 @@ export function createMcsMonitor({live, getTarget, reader, readTemperature, fitt
   }
   const key = JSON.stringify([next, targetError]);
   if (key !== targetKey) {
+   autoTag=true;
+   rates=createRoiRates();
    target = next; targetKey = key; sourceEpoch++;
    spectrum = undefined; geometry = undefined; range = null; roi = null; lastRuntimeMs = null;
    acquisition = null; error = targetError; reset();
@@ -201,7 +209,8 @@ export function createMcsMonitor({live, getTarget, reader, readTemperature, fitt
  function snapshot() {
   syncTarget();
   return {mode: !live ? 'simulation' : target ? 'live' : 'unconfigured',
-   channel, range, roi, target, spectrum: spectrum ?? null, acquisition, reading, error,
+   autoTag, channel, range, roi, target, spectrum: spectrum ?? null, acquisition, reading, error,
+   rateRois:rates.snapshot(),rateRoiSource:rates.sourceId,
    version, rate: {revision, driftRevision, points: history.points.map(point=>({...point,...(point.fit?{fit:{...point.fit,params:Object.fromEntries(Object.entries(point.fit.params).map(([key,p])=>[key,{...p}]))}}:{})})), message: history.message, referenceCentroidNs:history.referenceCentroidNs,referenceFitCenterUs:history.referenceFitCenterUs,referenceFitCenterSigmaNs:history.referenceFitCenterSigmaNs}};
  }
  // Compare against the latest valid hardware runtime even when a status
@@ -215,6 +224,7 @@ export function createMcsMonitor({live, getTarget, reader, readTemperature, fitt
   if (values.length) lastRuntimeMs=values.at(-1);
   if (restarted) {
    spectrum=undefined;
+   rates.resetBaselines();
    resetDrift();
   }
   return restarted;
@@ -243,10 +253,19 @@ export function createMcsMonitor({live, getTarget, reader, readTemperature, fitt
     if (epoch !== sourceEpoch) return;
     if (revision!==readRevision) temperature=null;
    }
-   if(Number.isFinite(readMs))previousReadMs=readMs;
    spectrum = next;
+   if(autoTag){
+    channel=analysisTag(spectrum,roi??range,channel);
+    if(channel!==selected){
+     promoteChannel();
+     reset();
+     temperature=null;
+    }
+   }
+   if(Number.isFinite(readMs))previousReadMs=readMs;
+   rates.update({target,spectrum,channel},geometry);
    acquisition = next.acquisition ?? null;
-   const job=history.add(next, roi ?? range, temperature);
+   const job=history.add(spectrum, roi ?? range, temperature);
    error = null;
    if(job){
     // Publish the data and centroid before the worker finishes. Keep hardware
@@ -255,8 +274,8 @@ export function createMcsMonitor({live, getTarget, reader, readTemperature, fitt
     try {
      const sample=job.spectrum;
      const roi=[sample.firstBinTimeNs/1000,(sample.firstBinTimeNs+(sample.counts.length-1)*sample.binWidthNs)/1000];
-     const request=prepareMcsFit({spectrum:sample,channel:selected,target:endpoint},
-      {readAt:sample.readAt,channel:selected,target:endpoint,roi,model:'dualExpGaussian'});
+     const request=prepareMcsFit({spectrum:sample,channel:sample.channel,target:endpoint},
+      {readAt:sample.readAt,channel:sample.channel,target:endpoint,roi,model:'dualExpGaussian'});
      const outcome=await fitMcsResidual(request,job.initialParams,fitter,
       ()=>epoch===sourceEpoch&&history.points.includes(job.point));
      if(epoch===sourceEpoch&&history.recordFit(job.point,outcome.result,outcome))driftRevision++;
@@ -275,10 +294,22 @@ export function createMcsMonitor({live, getTarget, reader, readTemperature, fitt
    if (pending) { pending = false; if (!stopped) void poll(); }
   }
  }
- function select(input) {
+ function select(input,calibration) {
   syncTarget();
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('Invalid MCS selection.');
-  if (Object.hasOwn(input,'channel') && ![0,1].includes(input.channel)) throw Error('Select MCS spectrum 0 or 1');
+  if(Object.hasOwn(input,'rateRoi')){
+   if(input.rateRoi?.action==='recenter'){
+    if(!spectrum||error)throw Error('Wait for a fresh spectrum.');
+    const rateRoiUpdate=rates.recenter(input.rateRoi.sourceId,calibration,input.rateRoi.widthNs);
+    version++;
+    return {...snapshot(),rateRoiUpdate};
+   }
+   if(input.rateRoi?.action==='add'&&(!spectrum||error))throw Error('Wait for a fresh spectrum.');
+   rates.edit(input.rateRoi);
+   version++;
+   return snapshot();
+  }
+  if (Object.hasOwn(input,'channel') && ![0,1,'auto'].includes(input.channel)) throw Error('Select Auto, TAG0 or TAG1');
   function parseBounds(field,current) {
    if(!Object.hasOwn(input,field))return current;
    const value=input[field];
@@ -288,15 +319,28 @@ export function createMcsMonitor({live, getTarget, reader, readTemperature, fitt
    throw Error('Invalid MCS TOF '+field+'.');
   }
   const nextRange=parseBounds('range',range),nextRoi=parseBounds('roi',roi);
-  const changedTag = Object.hasOwn(input,'channel') && input.channel !== channel;
+  const nextAuto=Object.hasOwn(input,'channel')?input.channel==='auto':autoTag;
+  const nextChannel=nextAuto
+   ? (error?channel:analysisTag(spectrum,nextRoi??nextRange,channel))
+   : input.channel??channel;
+  const changedTag=nextChannel!==channel;
   const expanding = input.expandFrom !== undefined;
-  if (expanding && (changedTag || !roi || !nextRoi || JSON.stringify(input.expandFrom)!==JSON.stringify(roi) ||
+  if (expanding && ((Object.hasOwn(input,'channel') && changedTag) || !roi || !nextRoi || JSON.stringify(input.expandFrom)!==JSON.stringify(roi) ||
       nextRoi[0]>roi[0] || nextRoi[1]<roi[1])) {
    throw Error('Cannot expand this ROI. Check the current selection and try again.');
   }
+  if(autoTag!==nextAuto){autoTag=nextAuto;version++;}
   if (changedTag) {
-   channel = input.channel; range = null; roi = null; sourceEpoch++;
-   spectrum = undefined; geometry = undefined; error = null; reset();
+   channel = nextChannel; range = nextRange; roi = nextRoi; sourceEpoch++;
+   // Both TAGs share a read timestamp and bin geometry. Promote the cached
+   // analysis TAG immediately while the fresh rate baseline is being read.
+   if (spectrum?.overlay?.channel === channel) {
+    promoteChannel();
+    rates.selectChannel(channel);
+   } else {
+    spectrum = undefined; error = null;
+   }
+   reset();
   } else {
    const roiChanged=JSON.stringify(nextRoi)!==JSON.stringify(roi);
    const rangeChanged=JSON.stringify(nextRange)!==JSON.stringify(range);
@@ -315,7 +359,15 @@ export function createMcsMonitor({live, getTarget, reader, readTemperature, fitt
   }
   return snapshot();
  }
- function refreshAfterAcquisitionChange() {
+ function refreshAfterAcquisitionChange(started=false) {
+  if(started){
+   // Even a short run or missing runtime status must split rate intervals.
+   // Ignore a read already in flight when Start was confirmed.
+   sourceEpoch++;
+   lastRuntimeMs=null;
+   rates.resetBaselines();
+   resetDrift();
+  }
   if (!active) return;
   if (reading) pending = true;
   else void poll();
@@ -332,5 +384,10 @@ export function createMcsMonitor({live, getTarget, reader, readTemperature, fitt
   unschedule(timer);
   timer = undefined;
  }
- return {snapshot, select, poll, start, stop, refreshAfterAcquisitionChange};
+ function rateSnapshot(knownVersion){
+  syncTarget();
+  if(knownVersion===String(version))return {unchanged:true};
+  return {version,rows:rates.snapshot(true),error};
+ }
+ return {snapshot, rateSnapshot, select, poll, start, stop, refreshAfterAcquisitionChange};
 }

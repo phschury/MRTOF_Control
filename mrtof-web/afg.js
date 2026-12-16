@@ -89,3 +89,21 @@ async function withInstek({ip, model, channel = 1}, connect, operation) {
     socket.destroy();
   }
 }
+
+// Use channel-specific setters to preserve burst mode and the other waveform settings.
+export async function writeScanAfg(target,kind,value,connect=createConnection) {
+ if(kind==='phase')return writeAfgPhase(target,value,connect);
+ if(!Number.isFinite(value)||value<=0||!['frequency','amplitude'].includes(kind))throw Error('Invalid RF setpoint.');
+ return withInstek(target,connect,async(query,channel,send)=>{
+  const before=await readInstek(query,channel);
+  if(!/^SIN(E|USOID(AL)?)?$/.test(before.waveform)||before.amplitudeUnit!=='VPP'||!before.outputActive)
+   throw Error('RF scan requires an active sine output in Vpp.');
+  const frequency=kind==='frequency';
+  const command='SOUR'+channel+(frequency?':FREQ':':AMPL');
+  const requested=frequency?Number((value*1e6).toPrecision(15)):value;
+  send(command+' '+requested);
+  const actual=numeric(await query(command+'?'));
+  if(Math.abs(actual-requested)>Math.max(1,requested)*1e-10)throw Error('RF readback differs from the requested '+kind+'.');
+  return {...before,[frequency?'frequencyHz':'amplitude']:actual};
+ });
+}

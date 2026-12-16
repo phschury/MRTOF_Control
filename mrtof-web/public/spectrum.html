@@ -11,16 +11,17 @@
 <body class="mcs-detached-spectrum">
   <main class="mcs-plot-panel">
     <form id="mcsSpectrumIonForm" class="mcs-spectrum-ion-form">
-      <label for="mcsSpectrumIon">Molecule</label>
-      <input id="mcsSpectrumIon" name="ion" placeholder="2C12:O16" title="NUBASE notation, e.g. Rb85, Ta180m or 2C12:O16" spellcheck="false" required>
-      <label for="mcsSpectrumCharge">Charge state</label>
-      <select id="mcsSpectrumCharge" name="charge">
-        <option value="1">1+</option>
-        <option value="2">2+</option>
-        <option value="3">3+</option>
-      </select>
-      <button type="submit">Show</button>
-      <output for="mcsSpectrumIon mcsSpectrumCharge"></output>
+      <div class="mcs-ion-actions">
+        <label for="mcsSpectrumIon">Molecule</label>
+        <input id="mcsSpectrumIon" name="ion" placeholder="2C12:O16++" title="NUBASE formula, e.g. Rb85 or 2C12:O16. Append +, ++ or +++ for charge. Default is 1+." spellcheck="false" required>
+        <button type="submit" formnovalidate>Show</button>
+        <button type="submit" name="makeRoi">Make ROI</button>
+        <label>ROI Width (ns) <input name="roiWidth" id="mcsRoiWidth" type="number" min="0" step="any" value="100" required></label>
+        <button type="submit" name="updateRoi" formnovalidate title="Recenter all named molecular ROIs using Global Reference Timings and each ROI’s TAG. Edit ROI Width to resize them all.">Update ROI</button>
+        <button type="submit" name="clearAllRois" formnovalidate title="Remove all shared rate ROIs and their histories">Clear all ROI</button>
+      </div>
+      <button type="button" id="mcsIonRole" name="ionRole" value="reference" title="Switch the ejection time and rate TAG used by Show and Make ROI">Reference</button>
+      <output for="mcsSpectrumIon mcsRoiWidth" aria-live="polite"></output>
     </form>
     <div id="mcsSpectrumPlot" aria-label="Current time-of-flight spectrum. Control-drag to select ROI; right-click for fitting." tabindex="0" aria-haspopup="menu"></div>
     <div id="mcsIonMarkerMenu" class="mcs-context-menu" role="menu" aria-label="Ion marker" hidden>
@@ -42,6 +43,10 @@
     </div>
     <div id="mcsFitMenu" class="mcs-context-menu mcs-fit-menu" role="menu" aria-label="Spectrum options" hidden>
       <button id="mcsToggleSpectrumScale" type="button" role="menuitem">Log scale</button>
+      <button id="mcsToggleSpectrumMode" type="button" role="menuitem">Point mode</button>
+      <button id="openRates" type="button" role="menuitem">Open ROI rate meter</button>
+      <button id="addRate" type="button" role="menuitem">Add ROI to rates</button>
+      <div id="rateActions"></div>
       <span class="mcs-roi-hint">Ctrl-drag to select ROI</span>
       <button id="mcsExpandRoi" type="button" role="menuitem">Expand ROI</button>
       <button id="mcsClearRoi" type="button" role="menuitem">Clear ROI</button>
