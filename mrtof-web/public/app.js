@@ -24,7 +24,11 @@ function showPage(){
   if(tab.hash==='#'+page.dataset.page)tab.setAttribute('aria-current','page');
   else tab.removeAttribute('aria-current');
  }
- if(pageWasHidden) $('systemContent').scrollTop=0;
+ if(pageWasHidden){
+  $('systemContent').scrollTop=0;
+  if(page.dataset.page==='trap-voltages' && !$('scanBanner').hidden)
+   $('trapScanSettings').scrollIntoView({block:'start'});
+ }
  if(timingWasHidden)window.dispatchEvent(new Event('resize'));
 }
 window.addEventListener('hashchange',showPage);
@@ -264,7 +268,7 @@ function lockScanControls(locked){
    '.mcs-spectrum-panel, .system-page:not([data-page="trap-voltages"]), '+
    '[data-page="trap-voltages"] > :not(#trapScanSettings):not(.trap-footer), '+
    '.trap-footer > :not(.trap-actions), #trapDefineDac, '+
-   '#trapScanSettings > :not(.scan-run):not(.scan-axes):not(#scanPlot)');
+   '#trapScanSettings > :not(.scan-run):not(.scan-axes):not(#scanPlot):not(#scanMenu)');
   for(const target of targets){
    if(target.inert)continue;
    target.inert=true;
@@ -278,14 +282,39 @@ function lockScanControls(locked){
  }
 }
 
+const scanClockOffset=session.serverTimeMs-Date.now();
+let estimateTimer;
+function showScanEstimate(){
+ const end=scanState.estimatedEndMs;
+ if(!end){
+  $('scanEstimate').textContent=scanState.running?scanState.phase:'';
+  return;
+ }
+ const seconds=Math.max(1,Math.ceil((end-Date.now()-scanClockOffset)/1000));
+ const time=[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60]
+  .map(n=>String(n).padStart(2,'0')).join(':');
+ $('scanEstimate').textContent='Est. remaining '+time;
+}
+
 function showScan(state){
  if(scanState && state.revision<=scanState.revision)return;
  const running=state.running;
- if(running!==Boolean(scanState?.running))lockScanControls(running);
+ $('scanBanner').hidden=!running;
+ if(state.configuration && state.id!==scanState?.id)scans.restore(state.configuration);
+ if(running!==Boolean(scanState?.running)){
+  lockScanControls(running);
+  if(running && location.hash!=='#trap-voltages'){
+   history.replaceState(history.state,'','#trap-voltages');
+   showPage();
+  }
+  scans.setRunning(running);
+ }
  scanState=state;
+ clearInterval(estimateTimer);
+ showScanEstimate();
+ if(running)estimateTimer=setInterval(showScanEstimate,1000);
  scans.setProgress(state);
  $('scanCountdown').textContent=state.remaining!=null?' · '+state.remaining+' s':'';
- $('scanBanner').hidden=!running;
  scanToggle.textContent=running?'Stop Scan':'Start Scan';
  scanToggle.dataset.running=String(running);
  scanStatus.dataset.error='false';
@@ -326,7 +355,6 @@ async function toggleScan(){
 scanToggle.addEventListener('click',toggleScan);
 scanStop.addEventListener('click',()=>{if(scanState.running)void toggleScan();});
 scanToggle.disabled=false;
-showScan(session.scan);
 
 const mountForm=$('dataServerMountForm');
 const mountInput=$('dataServerMountPoint');
@@ -496,6 +524,7 @@ if(session.devicePreferences){
 }
 versionController.setBusy(false);
 $('mode').textContent=session.mode;
+showScan(session.scan);
 const readbackStorageKey='mrtof.lastReadback';
 
 let current=null,writeReady=false,stageID=null,stagedSnapshot=null,busy=false;

@@ -1260,8 +1260,21 @@ export function bindScanInput(input, onCommit) {
 }
 
 const scanMetrics = {
-  Rate: 'events/s', 'ToF center': 'µs', FWHM: 'ns', Skewness: '%', Temperature: '°C',
+  Rate: 'events/s', 'ToF center': 'ns', FWHM: 'ns', Skewness: '%', Temperature: '°C',
 };
+
+export function scanTofShift(rows, reference = rows[0]) {
+  const y = [], errors = [];
+  for (const row of rows) {
+    const valid = Number.isFinite(reference.center_us) && Number.isFinite(row.center_us);
+    y.push(valid ? (row.center_us - reference.center_us) * 1000 : null);
+    // The first point is subtracted from itself. Later fits use separate intervals.
+    const a = reference.center_us_uncertainty, b = row.center_us_uncertainty;
+    if (valid && row === reference) errors.push(0);
+    else errors.push(valid && Number.isFinite(a) && Number.isFinite(b) ? Math.hypot(a, b) * 1000 : null);
+  }
+  return {y, errors};
+}
 
 const scanCaptions = new Map();
 for (const [phase, state] of trapDacPhases) {
@@ -1275,11 +1288,14 @@ for (const [trap, name] of Object.entries(trapNames)) {
   for (const field of scanParameters('rf', trap)) scanCaptions.set(field.id, name + ' ' + field.label);
 }
 
-export function scanPlotLayout(left, right, parameterId, unit, lower, upper, position) {
+export function scanPlotLayout(left, right, parameterId, unit, lower, upper, position, firstCenterUs) {
+  const centerTitle = Number.isFinite(firstCenterUs)
+    ? 'ToF center - ' + (firstCenterUs * 1000).toFixed(2) + ' [ns]'
+    : 'ToF center shift [ns]';
   const running = Number.isFinite(position);
   const hasRange = Number.isFinite(lower) && Number.isFinite(upper) && lower < upper;
   const axis = (metric, color) => ({
-    title: {text: metric + ' [' + scanMetrics[metric] + ']'},
+    title: {text: metric === 'ToF center' ? centerTitle : metric + ' [' + scanMetrics[metric] + ']'},
     color, visible: true, showticklabels: false, zeroline: false, showgrid: false,
   });
   return {
@@ -1298,8 +1314,37 @@ export function scanPlotLayout(left, right, parameterId, unit, lower, upper, pos
   };
 }
 
-function initializeScanPlot(settings, parameter, endpoints) {
+function bindScanMenu(plot, menu) {
+  const launch = menu.querySelector('#detachScan');
+  let viewer;
+  function open(x, y) {
+    menu.showPopover();
+    menu.style.left = Math.max(0, Math.min(x, innerWidth - menu.offsetWidth - 4)) + 'px';
+    menu.style.top = Math.max(0, Math.min(y, innerHeight - menu.offsetHeight - 4)) + 'px';
+    launch.focus({preventScroll:true});
+  }
+  plot.addEventListener('contextmenu', event => {
+    event.preventDefault();
+    open(event.clientX, event.clientY);
+  });
+  plot.addEventListener('keydown', event => {
+    if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+    event.preventDefault();
+    const box = plot.getBoundingClientRect();
+    open(box.left + box.width / 2, box.top + box.height / 2);
+  });
+  launch.addEventListener('click', () => {
+    menu.hidePopover();
+    if (!viewer || viewer.closed) viewer = window.open('/scan-viewer.html', 'mrtof-scan-viewer', 'popup,width=960,height=640');
+    if (viewer) viewer.focus();
+    else window.alert('Allow pop-ups for this site to open the scan viewer.');
+  });
+}
+
+export function initializeScanPlot(settings, parameter, endpoints) {
   const plot = settings.querySelector('#scanPlot');
+  const detached = !parameter;
+  if (!detached) bindScanMenu(plot, settings.querySelector('#scanMenu'));
   const left = settings.querySelector('#scanLeft');
   const right = settings.querySelector('#scanRight');
   for (const select of [left, right]) {
@@ -1311,14 +1356,14 @@ function initializeScanPlot(settings, parameter, endpoints) {
   const columns = {Rate:'rate_Hz','ToF center':'center_us',FWHM:'FWHM_ns',Skewness:'skewness_percent',Temperature:'temperature_C'};
   let active;
   function draw() {
-    if (!plot.clientWidth) return;
+    if (!plot.clientWidth || (detached && !active)) return;
     const unit = active?.unit ?? parameter.selectedOptions[0].dataset.unit;
     const [lower, upper] = active ? [active.lower, active.upper]
       : Array.from(endpoints, input => parseTrapVoltageText(input.value));
     const layout = scanPlotLayout(left.value, right.value, active?.parameter ?? parameter.value,
-      unit, lower, upper, active?.running ? active.value : null);
-    plot.setAttribute('aria-label', layout.xaxis.title.text + ', left ' + left.value +
-      ', right ' + right.value + (active?.running ? '. Current value ' + active.value :
+      unit, lower, upper, active?.running ? active.value : null, active?.rows?.[0]?.center_us);
+    plot.setAttribute('aria-label', layout.xaxis.title.text + ', left ' + layout.yaxis.title.text +
+      ', right ' + layout.yaxis2.title.text + (active?.running ? '. Current value ' + active.value :
         active?.rows?.length ? '. Completed points ' + active.rows.length : '. No scan data yet.'));
     const rows = active?.rows ?? [];
     if (rows.length) {
@@ -1326,16 +1371,40 @@ function initializeScanPlot(settings, parameter, endpoints) {
       layout.yaxis.showticklabels = layout.yaxis2.showticklabels = true;
       layout.yaxis.automargin = layout.yaxis2.automargin = true;
     }
-    const traces = [left,right].map((select,i) => {
+    const overlays = detached && active.scans?.length > 1;
+    const series = overlays ? active.scans : [{rows}];
+    if (overlays) layout.yaxis.color = layout.yaxis2.color = '#35475c';
+    const traces = series.flatMap(({rows, color}, index) => [left,right].map((select,i) => {
       const key = columns[select.value];
-      return {type:'scatter',mode:'lines+markers',name:select.value,yaxis:i?'y2':'y',
-        line:{color:i?layout.yaxis2.color:layout.yaxis.color},
-        x:rows.map(row=>row.value),y:rows.map(row=>row[key]??null),
-        error_y:{type:'data',array:rows.map(row=>row[key+'_uncertainty']??null),visible:true}};
-    });
+      const {y, errors} = key === 'center_us' ? scanTofShift(rows, series[0].rows[0]) : {
+        y: rows.map(row=>row[key]??null), errors: rows.map(row=>row[key+'_uncertainty']??null),
+      };
+      return {type:'scatter',mode:'lines+markers',name:overlays ? '#' + (index + 1) + ' ' + select.value : select.value,yaxis:i?'y2':'y',
+        marker:{symbol:overlays && i ? 'diamond' : 'circle'},
+        line:{color:overlays ? color : i?layout.yaxis2.color:layout.yaxis.color, dash:overlays && i ? 'dash' : 'solid'},
+        x:rows.map(row=>row.value),y,
+        error_y:{type:'data',array:errors,visible:true}};
+    }));
     layout.width = plot.clientWidth;
     layout.height = plot.clientHeight;
-    window.Plotly.react(plot, traces, layout, {staticPlot: true});
+    if (layout.height < 320) {
+      for (const axis of [layout.yaxis, layout.yaxis2]) {
+        if (axis.title.text.length > 22) axis.title.font = {size: 11};
+      }
+    }
+    if (detached) {
+      layout.margin.t = 38;
+      layout.uirevision = active.id;
+      layout.yaxis.uirevision = active.id + left.value;
+      layout.yaxis2.uirevision = active.id + right.value;
+      layout.hovermode = 'x unified';
+      if (lower === upper && !active.running) {
+        delete layout.xaxis.range;
+        layout.xaxis.showticklabels = true;
+        layout.xaxis.autorange = true;
+      }
+    }
+    window.Plotly.react(plot, traces, layout, {staticPlot: !detached, displaylogo:false});
   }
 
   function updateAxes() {
@@ -1436,9 +1505,12 @@ export function initializeTrapScans(panel) {
     updateRange();
   }
 
+  function expand(open) {
+    settings.hidden = !open;
+    button.setAttribute('aria-expanded', String(open));
+  }
   button.addEventListener('click', () => {
-    settings.hidden = !settings.hidden;
-    button.setAttribute('aria-expanded', String(!settings.hidden));
+    expand(settings.hidden);
     if (!settings.hidden) {
       refreshFilename();
       settings.scrollIntoView({block: 'start'});
@@ -1451,6 +1523,32 @@ export function initializeTrapScans(panel) {
   updateParameters();
   return {
     setProgress,
+    restore(config) {
+      const dc = config.type === 'dc';
+      settings.querySelector(dc ? 'input[value="dc"]' : 'input[value="rf"]').checked = true;
+      (dc ? state : trap).value = config.selection;
+      updateParameters();
+      parameter.value = config.parameter;
+      updateRange();
+      initialFrequency = config.initialFrequency;
+      settings.querySelector('#scanLower').value = config.lower;
+      settings.querySelector('#scanUpper').value = config.upper;
+      settings.querySelector('#scanStep').value = config.step;
+      settings.querySelector('#scanTime').value = config.seconds;
+      settings.querySelector('#scanSettling').value = config.settling;
+      folder.defaultValue = config.defaultFolder ? config.folder : '';
+      folder.value = config.folder;
+      filename.defaultValue = config.defaultFilename ? config.filename : '';
+      filename.value = config.filename;
+      updateBounds();
+    },
+    setRunning(running) {
+      button.disabled = running;
+      if (running) {
+        expand(true);
+        settings.scrollIntoView({block:'start'});
+      }
+    },
     setTimeZone(zone) {
       timeZone = zone;
       refreshFilename();
@@ -1468,7 +1566,8 @@ export function initializeTrapScans(panel) {
       return {type, selection: type === 'dc' ? state.value : trap.value,
         parameter: parameter.value, initialFrequency, lower, upper, step, seconds, settling,
         simulatedOriginal:simulation?parseTrapVoltageText(document.getElementById(parameter.value).value):undefined,
-        folder:folder.value, defaultFolder:folder.value===folder.defaultValue, filename:filename.value};
+        folder:folder.value, defaultFolder:folder.value===folder.defaultValue, filename:filename.value,
+        defaultFilename:filename.value===filename.defaultValue};
     },
     setPreferences(values) {
       const keys = ['IP', 'Channel', 'Model'].map(key => trap.value + 'Afg' + key);

@@ -536,6 +536,10 @@ body {
 @media (max-width: 700px) {
   .system-header h1 { font-size: clamp(18px, 4vw, 28px); margin-bottom: 8px; }
   .mcs-plot-grid { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  /* Reserve room for the active scan below the two stacked plots. */
+  .system-header:has(#scanBanner:not([hidden])) :is(#mcsSpectrumPlot, #mcsRatePlot) {
+    height: clamp(120px, calc((100dvh - 525px) / 2), 250px);
+  }
   #mcsSpectrumPlot, #mcsRatePlot { height: clamp(120px, calc((100dvh - 275px) / 2), 250px); }
 }
 
@@ -801,6 +805,18 @@ body {
   padding: 0.3rem 0.6rem;
   background: #fff4da;
   color: #713e09;
+}
+
+#scanEstimate {
+  flex: 1 0 auto;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  #scanBanner:not([hidden]) { flex-wrap: wrap; gap: 0.25rem 0.5rem; }
+  #scanProgress { flex: 1; }
+  #scanEstimate { order: 1; flex-basis: 100%; }
 }
 
 .scan-run button, #scanStop {
@@ -1685,3 +1701,47 @@ body {
   overflow: auto;
   overflow-wrap: anywhere;
 }
+
+#scanMenu { position: fixed; inset: auto; margin: 0; }
+.scan-viewer { overflow: auto; background: #f6f8fb; }
+.scan-viewer main {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 430px;
+  padding: 1rem;
+  box-sizing: border-box;
+  background: white;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+}
+.scan-viewer header { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
+.scan-viewer h1 { margin: 0 auto 0 0; font-size: 1.25rem; }
+.scan-viewer button { width: auto; padding: 0.45rem 0.7rem; }
+.scan-viewer p { overflow-wrap: anywhere; font-size: 0.9rem; margin: 0.6rem 0 0; color: #43576c; }
+#viewerError { color: #ac3025; }
+#viewerEmpty { margin: auto; padding: 1rem; text-align: center; }
+.scan-viewer #scanPlot { flex: 1 0 235px; height: auto; min-height: 0; }
+@media(max-width: 560px) {
+  .scan-viewer main { padding: 0.6rem; }
+  .scan-viewer h1 { flex-basis: 100%; text-align: left; }
+  .scan-viewer button { font-size: 0.8rem; }
+}
+
+#viewerFiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  max-height: 8rem;
+  overflow: auto;
+  flex-shrink: 0;
+}
+#viewerFiles span {
+  margin-top: 0.3rem;
+  border-left: 5px solid transparent;
+  background: #f1f5f9;
+  padding-left: 0.45rem;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+#viewerFiles button { margin-left: 0.4rem; padding: 0.25rem 0.5rem; }

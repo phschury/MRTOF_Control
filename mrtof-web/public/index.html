@@ -73,6 +73,7 @@
 </nav>
 <div id="scanBanner" hidden>
   <span id="scanProgress"></span>
+  <span id="scanEstimate" role="timer"></span>
   <button type="button" id="scanStop">Stop Scan</button>
 </div>
 </header>
@@ -417,7 +418,10 @@
       <label>Left axis<select id="scanLeft"></select></label>
       <label>Right axis<select id="scanRight"></select></label>
     </div>
-    <div id="scanPlot" role="img" aria-label="Parameter scan plot"></div>
+    <div id="scanPlot" role="img" tabindex="0" aria-haspopup="menu" title="Right-click for scan options" aria-label="Parameter scan plot"></div>
+    <div id="scanMenu" class="mcs-context-menu" role="menu" aria-label="Scan plot options" popover>
+      <button type="button" role="menuitem" id="detachScan">Open detached scan viewer</button>
+    </div>
   </div>
   <dialog id="trapDacDialog" class="trap-preset-dialog trap-dac-dialog" aria-labelledby="trapDacTitle">
     <h2 id="trapDacTitle">Define DAC Connections</h2>

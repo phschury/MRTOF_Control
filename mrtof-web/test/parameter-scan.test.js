@@ -5,9 +5,18 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createApp} from '../server.js';
-import {scanPlan,createScanner} from '../parameter-scan.js';
+import {parseScanFile} from '../public/scan-viewer.js';
+import {estimateScanMs,scanPlan,createScanner} from '../parameter-scan.js';
 
 const config={type:'rf',selection:'flat',parameter:'flat-phase',lower:-0.1,upper:0.2,step:0.1,seconds:10};
+
+test('scan time estimate includes first settle once and learns per-point overhead',()=>{
+ const plan={count:4,dwell:10000,settling:500};
+ assert.equal(estimateScanMs(plan,0,0),46500);
+ assert.equal(estimateScanMs(plan,1,15250),32250);
+ assert.equal(estimateScanMs(plan,2,26000),21500);
+ assert.equal(estimateScanMs(plan,4,47500),0);
+});
 
 test('scan plans validate inputs, honor saved limits and count decimal steps',()=>{
  assert.equal(scanPlan(config,{}).count,4);
@@ -121,6 +130,10 @@ test('live route with injected devices settles, samples, restores and writes exc
  assert.deepEqual(calls.filter(v=>v!=='poll'),['temp',0,'wait 5000','roi','wait 10000','roi','temp',0.1,'wait 250','roi','wait 10000','roi','restore']);
  const file=join(dir,input.filename);
  const data=await readFile(file,'utf8');
+ const saved=parseScanFile(data);
+ assert.equal(saved.parameter,'flat-phase');
+ assert.equal(saved.rows.length,2);
+ assert.equal(saved.rows[0].rate_Hz,100);
  assert.match(data,/^MCS filename\texample.mpa\r\n/);
  assert.ok(data.includes('frequency_Hz\t1000000'));
  const [header,line,second]=data.split('\r\n\r\n')[1].split('\r\n');
@@ -280,9 +293,9 @@ test('completion and Stop Scan restore the measured RF value before unlocking',a
  }
 });
 
-test('a new session can inspect every plot metric during an active scan',async t=>{
+test('a new session restores the running scan configuration and every plot metric',async t=>{
  const metric=value=>({value,sigma:0.001});
- const {session,post}=await client(t,false,{scanOptions:{
+ const {session,post,dir}=await client(t,false,{scanOptions:{
   openFile:async()=>({append:async()=>{},close:async()=>{}}),
   wait:async(ms,_,options)=>delay(ms===500?10000:2,undefined,options),
   fitter:async()=>({success:true,model:'dualExpGaussian',params:{
@@ -291,7 +304,7 @@ test('a new session can inspect every plot metric during an active scan',async t
   },metrics:{skewness:0.07,skewnessSigma:0.01}}),
  }});
  await post('mcs/spectrum',{roi:[1,2]});
- const {id}=await (await post('scan/start',config)).json();
+ const {id}=await (await post('scan/start',{...config,filename:'phase.tsv',settling:0.5})).json();
  try{
   let scan;
   for(let i=0;i<100;i++){
@@ -302,6 +315,8 @@ test('a new session can inspect every plot metric during an active scan',async t
   assert.ok(scan.running);
   assert.equal(scan.rows.length,1);
   assert.equal(scan.parameter,config.parameter);
+  assert.deepEqual(scan.configuration,{...config,settling:0.5,filename:'phase.tsv',
+   folder:dir,defaultFolder:false,defaultFilename:false,initialFrequency:null});
   for(const key of ['rate_Hz','center_us','FWHM_ns','skewness_percent','temperature_C']){
    assert.ok(Number.isFinite(scan.rows[0][key]),key);
    assert.ok(Number.isFinite(scan.rows[0][key+'_uncertainty']),key);

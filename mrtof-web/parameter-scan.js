@@ -27,6 +27,17 @@ export function scanPlan(input, preferences) {
   return {label: group + ' · ' + field.label, unit: field.unit, lower, upper, step, dwell, count, settling: settling*1000};
 }
 
+const firstSettleMs=5000;
+
+// The first settle is a one-time cost. Learn read, write and fit overhead
+// from completed points without charging later points for that first wait.
+export function estimateScanMs(plan,completed,elapsedMs){
+ const {count,dwell,settling}=plan;
+ if(!completed)return firstSettleMs+count*dwell+(count-1)*settling;
+ const typical=Math.max(dwell+settling,(elapsedMs-firstSettleMs+settling)/completed);
+ return (count-completed)*typical;
+}
+
 export function createScanner(publish,{wait=delay,fitter,openFile=openScanFile}={}){
  let state={revision:0,running:false};
  let controller,task;
@@ -83,7 +94,8 @@ export function createScanner(publish,{wait=delay,fitter,openFile=openScanFile}=
    const rf=await devices.prepare();
    signal.throwIfAborted();
    file=await openFile(input,settings,plan,{...plan,rf,filename:geometry.filename},signal);
-   update({path:file.path});
+   const started=performance.now();
+   update({path:file.path,estimatedEndMs:Date.now()+estimateScanMs(plan,0,0)});
    for(let index=0;index<plan.count;index++){
     signal.throwIfAborted();
     const value=Math.min(plan.upper,Number((plan.lower+index*plan.step).toPrecision(15)));
@@ -94,7 +106,7 @@ export function createScanner(publish,{wait=delay,fitter,openFile=openScanFile}=
     await devices.write(value);
     signal.throwIfAborted();
     update({phase:'Settling'});
-    await pause(index===0?5000:plan.settling);
+    await pause(index===0?firstSettleMs:plan.settling);
     const start=await sample();
     const deadline=performance.now()+plan.dwell;
     const countdown=plan.dwell>5000;
@@ -109,14 +121,15 @@ export function createScanner(publish,{wait=delay,fitter,openFile=openScanFile}=
     const row=await analyzeScanPoint(value,start.status,end.status,start.spectrum,end.spectrum,temp,fitter);
     signal.throwIfAborted();
     await file.append(row);
-    update({rows:[...state.rows,row]});
+    const remaining=estimateScanMs(plan,index+1,performance.now()-started);
+    update({rows:[...state.rows,row],estimatedEndMs:Date.now()+remaining});
    }
   }catch(error){
    if(signal.aborted&&error.name==='AbortError')reason='stopped';
    else failed=error.message;
   }finally{
    let restoredValue=null;
-   update({phase:changed?'Restoring original setting':'Finishing',remaining:null,alert:null});
+   update({estimatedEndMs:null,phase:changed?'Restoring original setting':'Finishing',remaining:null,alert:null});
    if(changed){
     try{restoredValue=await devices.restore()??null;}
     catch(error){failed+=' Could not restore original setting: '+error.message;}
@@ -128,7 +141,15 @@ export function createScanner(publish,{wait=delay,fitter,openFile=openScanFile}=
  }
  function start(input,settings,plan,devices){
   controller=new AbortController();
-  const initial=update({id:randomUUID(),running:true,reason:null,alert:null,rows:[],path:null,
+  // Keep the accepted settings alongside the scan, separate from each tab's draft.
+  const configuration={
+   type:input.type,selection:input.selection,parameter:input.parameter,
+   lower:plan.lower,upper:plan.upper,step:plan.step,seconds:plan.dwell/1000,settling:plan.settling/1000,
+   initialFrequency:input.parameter.endsWith('-frequency')?input.initialFrequency:null,
+   folder:input.folder,filename:input.filename,defaultFolder:input.defaultFolder===true,
+   defaultFilename:input.defaultFilename===true,
+  };
+  const initial=update({configuration,id:randomUUID(),estimatedEndMs:Date.now()+estimateScanMs(plan,0,0),running:true,reason:null,alert:null,rows:[],path:null,
    parameter:input.parameter,label:plan.label,unit:plan.unit,lower:plan.lower,upper:plan.upper,count:plan.count,
    value:plan.lower,point:1,phase:'Preparing',remaining:null,mode:plan.mode});
   task=run(input,settings,plan,devices,controller.signal);

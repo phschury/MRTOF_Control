@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Scan viewer · MRTOF</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/vendor/plotly/plotly-basic.min.js" defer></script>
+  <script type="module" src="/scan-viewer.js"></script>
+</head>
+<body class="scan-viewer">
+  <main>
+    <header>
+      <h1>Scan viewer</h1>
+      <input type="file" id="scanFile" multiple hidden>
+      <button type="button" id="openScanFile">Open scan files…</button>
+      <button type="button" id="followScan" disabled>Follow current scan</button>
+    </header>
+    <p id="viewerSource" role="status">Waiting for scan data…</p>
+    <div id="viewerFiles"></div>
+    <p id="viewerError" role="alert" hidden></p>
+    <div class="scan-axes">
+      <label>Left axis<select id="scanLeft"></select></label>
+      <label>Right axis<select id="scanRight"></select></label>
+    </div>
+    <div id="scanPlot" role="img" aria-label="Parameter scan plot" hidden></div>
+    <p id="viewerEmpty">Open a scan file or drop one here.</p>
+  </main>
+</body>
+</html>

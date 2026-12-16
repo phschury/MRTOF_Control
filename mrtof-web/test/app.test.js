@@ -10,7 +10,7 @@ import {createApp,defaultBindHost} from '../server.js';
 import {compile,exchange} from '../protocol.js';
 import {calculate} from '../public/calculator.js';
 import {previewBN2VetoRegisters} from '../bn2-veto.js';
-import {scanFolderDefault,scanFilenameDefault,scanPlotLayout,bindScanInput,scanBounds,scanParameters,trapVoltageFieldIds,validateTrapPreset,trapDacRows,trapDacPhases,emptyTrapDacConnections,defaultTrapDacConnections,validateTrapDacConnections,restoreSavedTrapDacConnections,stepTrapDacNumber,conflictingTrapDacAssignments,repairLegacyTrapDacConnections,stepTrapVoltageText,trapVoltageCounts,trapReadbackDiffers,parseTrapVoltageText,scaleTrapVoltageText,shiftTrapVoltageText,initializeTrapDacReadback} from '../public/trap-voltages.js';
+import {scanTofShift,scanFolderDefault,scanFilenameDefault,scanPlotLayout,bindScanInput,scanBounds,scanParameters,trapVoltageFieldIds,validateTrapPreset,trapDacRows,trapDacPhases,emptyTrapDacConnections,defaultTrapDacConnections,validateTrapDacConnections,restoreSavedTrapDacConnections,stepTrapDacNumber,conflictingTrapDacAssignments,repairLegacyTrapDacConnections,stepTrapVoltageText,trapVoltageCounts,trapReadbackDiffers,parseTrapVoltageText,scaleTrapVoltageText,shiftTrapVoltageText,initializeTrapDacReadback} from '../public/trap-voltages.js';
 import {readTrapDacChannel,readTrapDacSnapshot,trapDacReadPlan,writeTrapDacChannel,writeAndReadTrapDacChannel} from '../trap-dac.js';
 import {createTrapPresetStore} from '../trap-presets.js';
 const seed=JSON.parse(await readFile(new URL('../public/seed.json',import.meta.url)));
@@ -101,6 +101,16 @@ test('scan output defaults use Node platform, time zone and parameter label',()=
  assert.equal(scanFilenameDefault('Flat Trap · RF DC','UTC',now),'150304_Flat_Trap_RF_DC');
 });
 
+test('scan ToF shifts use the first center or centroid in ns and preserve gaps',()=>{
+ const first={center_us:100,center_us_uncertainty:0.003};
+ const second={center_us:100.125,center_us_uncertainty:0.004};
+ const centroid={center_us:99.875,center_us_uncertainty:null};
+ assert.deepEqual(scanTofShift([first,second,centroid]),{y:[0,125,-125],errors:[0,5,null]});
+ assert.deepEqual(scanTofShift([centroid,{},first]),{y:[0,null,125],errors:[0,null,null]});
+ assert.deepEqual(scanTofShift([{center_us:null},second]),{y:[null,null],errors:[null,null]});
+ assert.equal(first.center_us,100);
+});
+
 test('scan plot labels both axes and only shows a defined scan range',()=>{
  const layout=scanPlotLayout('Rate','FWHM','flat-cool-f4','V',-5,0);
  assert.deepEqual(layout.xaxis.range,[-5,0]);
@@ -124,7 +134,11 @@ test('scan plot labels both axes and only shows a defined scan range',()=>{
  }
  assert.equal(other.xaxis.showticklabels,false);
  assert.equal(other.yaxis.title.text,'Skewness [%]');
- assert.equal(other.yaxis2.title.text,'ToF center [µs]');
+ assert.equal(other.yaxis2.title.text,'ToF center shift [ns]');
+ const title=(us)=>scanPlotLayout('ToF center','Rate','flat-phase','°',0,1,null,us).yaxis.title.text;
+ assert.equal(title(102.123456),'ToF center - 102123.46 [ns]');
+ assert.equal(title(1.25),'ToF center - 1250.00 [ns]');
+ assert.equal(title(null),'ToF center shift [ns]');
 });
 
 test('scan arrows preserve decimal places and stop at bounds, while Enter clamps',()=>{
