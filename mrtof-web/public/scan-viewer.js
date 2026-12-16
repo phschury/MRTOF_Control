@@ -59,6 +59,35 @@ export function scanComparison(scans) {
   return {...first, lower, upper, scans, id:scans.map(scan => scan.id).join('/')};
 }
 
+const markers = [
+  ['circle','●'], ['square','■'], ['diamond','◆'],
+  ['triangle-up','▲'], ['cross','✚'], ['triangle-down','▼'],
+];
+const patterns = ['solid','dash','dot','dashdot','longdash','longdashdot'];
+const strokes = ['none','7 5','2 3','7 3 2 3','12 5','12 3 2 3'];
+
+export function scanFileStyle(slot) {
+  const [symbol, glyph] = markers[slot % markers.length];
+  const pattern = (slot + Math.floor(slot / markers.length)) % patterns.length;
+  return {symbol, glyph, dash:patterns[pattern], stroke:strokes[pattern]};
+}
+
+function styleSample({symbol, glyph, dash, stroke}) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 56 16');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', dash + ' line, ' + symbol + ' markers');
+  const line = document.createElementNS(svg.namespaceURI, 'path');
+  line.setAttribute('d', 'M0 8H56');
+  line.setAttribute('stroke-dasharray', stroke);
+  const marker = document.createElementNS(svg.namespaceURI, 'text');
+  marker.setAttribute('x', '28');
+  marker.setAttribute('y', '12');
+  marker.textContent = glyph;
+  svg.append(line, marker);
+  return svg;
+}
+
 function startViewer() {
   const byId = id => document.getElementById(id);
   const fileInput = byId('scanFile'), follow = byId('followScan');
@@ -100,11 +129,11 @@ function startViewer() {
     const comparison = scanComparison(scans);
     show(comparison, scans[0].name);
     if (scans.length > 1) {
-      source.textContent = comparison.label + ' · Solid: left axis · Dashed: right axis · ToF reference: #1';
+      source.textContent = comparison.label + ' · Green: left axis · Orange: right axis · ToF reference: #1';
     }
     files.replaceChildren(...scans.map((scan, index) => {
       const item = document.createElement('span');
-      if (scans.length > 1) item.style.borderLeftColor = scan.color;
+      if (scans.length > 1) item.append(styleSample(scan.style));
       const remove = document.createElement('button');
       remove.textContent = '×';
       remove.title = 'Remove ' + scan.name;
@@ -133,8 +162,10 @@ function startViewer() {
           const state = parseScanFile(await file.text());
           if (id !== revision) return;
           if (scans.length) scanComparison([scans[0], state]);
-          const color = 'hsl(' + ((215 + nextId * 137.508) % 360) + ',72%,37%)';
-          scans.push({...state, name:file.name, color, id:'file-' + ++nextId});
+          const used = new Set(scans.map(scan => scan.slot));
+          let slot = 0;
+          while (used.has(slot)) slot++;
+          scans.push({...state, name:file.name, slot, style:scanFileStyle(slot), id:'file-' + ++nextId});
           added = true;
         } catch (problem) {
           if (id !== revision) return;

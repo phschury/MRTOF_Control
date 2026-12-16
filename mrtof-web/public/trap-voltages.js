@@ -1377,17 +1377,17 @@ export function initializeScanPlot(settings, parameter, endpoints) {
     }
     const overlays = detached && active.scans?.length > 1;
     const series = overlays ? active.scans : [{rows}];
-    if (overlays) layout.yaxis.color = layout.yaxis2.color = '#35475c';
-    const traces = series.flatMap(({rows, color}, index) => [left,right].map((select,i) => {
+    const traces = series.flatMap(({rows, style}, index) => [left,right].map((select,i) => {
+      const color = i ? layout.yaxis2.color : layout.yaxis.color;
       const key = columns[select.value];
       const {y, errors} = key === 'center_us' ? scanTofShift(rows, series[0].rows[0]) : {
         y: rows.map(row=>row[key]??null), errors: rows.map(row=>row[key+'_uncertainty']??null),
       };
       return {type:'scatter',mode:'lines+markers',name:overlays ? '#' + (index + 1) + ' ' + select.value : select.value,yaxis:i?'y2':'y',
-        marker:{symbol:overlays && i ? 'diamond' : 'circle'},
-        line:{color:overlays ? color : i?layout.yaxis2.color:layout.yaxis.color, dash:overlays && i ? 'dash' : 'solid'},
+        marker:{color, symbol:style?.symbol ?? 'circle'},
+        line:{color, dash:style?.dash ?? 'solid'},
         x:rows.map(row=>row.value),y,
-        error_y:{type:'data',array:errors,visible:true}};
+        error_y:{type:'data',array:errors,visible:true,color}};
     }));
     layout.width = plot.clientWidth;
     layout.height = plot.clientHeight;

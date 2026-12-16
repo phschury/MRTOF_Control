@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseScanFile, scanComparison} from '../public/scan-viewer.js';
+import {parseScanFile, scanComparison, scanFileStyle} from '../public/scan-viewer.js';
 import {scanTofShift} from '../public/trap-voltages.js';
 
 const header = [
@@ -54,4 +54,13 @@ test('legacy uncertainty placeholders before temperature do not shift viewer mea
  const legacy=header.replace('value\t','value\tvalue_uncertainty\tstart_UTC\tstart_UTC_uncertainty\t');
  const point=first.replace('-1\t','-1\tNAN\t2026-12-16T00:00:00Z\tNAN\t');
  assert.deepEqual(parseScanFile(legacy+'\n'+point),parseScanFile(header+'\n'+first));
+});
+
+test('overlay keys distinguish files by line pattern and marker together',()=>{
+ const styles=Array.from({length:36},(_,slot)=>scanFileStyle(slot));
+ assert.equal(new Set(styles.map(s=>s.dash+s.symbol)).size,36);
+ assert.equal(new Set(styles.map(s=>s.stroke+s.glyph)).size,36);
+ assert.equal(styles[0].dash,'solid');
+ assert.deepEqual(styles.slice(0,3).map(s=>[s.symbol,s.dash]),
+  [['circle','solid'],['square','dash'],['diamond','dot']]);
 });
