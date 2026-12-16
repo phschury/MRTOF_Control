@@ -49,3 +49,9 @@ test('overlays span all files and preserve offsets and independent uncertainties
  assert.throws(()=>scanComparison([a,{...b,parameter:'other'}]),/same scan parameter/);
  assert.throws(()=>scanComparison([a,{...b,unit:'mV'}]),/same scan parameter/);
 });
+
+test('legacy uncertainty placeholders before temperature do not shift viewer measurements',()=>{
+ const legacy=header.replace('value\t','value\tvalue_uncertainty\tstart_UTC\tstart_UTC_uncertainty\t');
+ const point=first.replace('-1\t','-1\tNAN\t2026-12-16T00:00:00Z\tNAN\t');
+ assert.deepEqual(parseScanFile(legacy+'\n'+point),parseScanFile(header+'\n'+first));
+});

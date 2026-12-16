@@ -1212,6 +1212,10 @@ export function scanParameters(type, selection) {
   ];
 }
 
+export function minimumScanStep(unit) {
+  return unit === 'MHz' ? 0.000001 : 0.1;
+}
+
 export function scanBounds(id, preferences, frequency) {
   if (id.endsWith('-v-afg')) {
     const max = Number(preferences[id.split('-')[0] + 'AfgMaxVpp']);
@@ -1429,7 +1433,7 @@ export function scanFilenameDefault(label, timeZone, now = new Date()) {
   const time = now.toLocaleTimeString('en-GB', {
     timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit',
   }).replaceAll(':', '');
-  return time + '_' + label.replace(/[^a-z0-9]+/gi, '_');
+  return time + '_' + label.replace(/[^a-z0-9]+/gi, '_') + '.txt';
 }
 
 export function initializeTrapScans(panel) {
@@ -1458,7 +1462,8 @@ export function initializeTrapScans(panel) {
     bindScanInput(input, drawPlot);
     input.addEventListener('input', () => { reset(); drawPlot(); });
   }
-  bindScanInput(settings.querySelector('#scanStep'));
+  const stepInput = settings.querySelector('#scanStep');
+  bindScanInput(stepInput);
   bindScanInput(settings.querySelector('#scanTime'));
   bindScanInput(settings.querySelector('#scanSettling'));
 
@@ -1469,7 +1474,9 @@ export function initializeTrapScans(panel) {
     }
     const {min, max, error} = scanBounds(id, preferences, initialFrequency);
     const unit = parameter.selectedOptions[0].dataset.unit;
-    note.textContent = error || 'Allowed range: ' + min + ' to ' + max + ' ' + unit;
+    stepInput.min = String(minimumScanStep(unit));
+    note.textContent = error || 'Allowed range: ' + min + ' to ' + max + ' ' + unit +
+      ' · Minimum step: ' + stepInput.min + ' ' + unit + (unit === 'MHz' ? ' (1 Hz)' : '');
     for (const input of endpoints) {
       input.disabled = Boolean(error);
       input.min = error ? '' : String(min);

@@ -97,8 +97,8 @@ test('scan output defaults use Node platform, time zone and parameter label',()=
  assert.equal(scanFolderDefault('h:\\my data\\test','darwin'),'/my data/test');
  assert.equal(scanFolderDefault('/data/runs','linux'),'/data/runs');
  const now=new Date('2026-12-15T15:03:04Z');
- assert.equal(scanFilenameDefault('Frequency','Asia/Tokyo',now),'000304_Frequency');
- assert.equal(scanFilenameDefault('Flat Trap · RF DC','UTC',now),'150304_Flat_Trap_RF_DC');
+ assert.equal(scanFilenameDefault('Frequency','Asia/Tokyo',now),'000304_Frequency.txt');
+ assert.equal(scanFilenameDefault('Flat Trap · RF DC','UTC',now),'150304_Flat_Trap_RF_DC.txt');
 });
 
 test('scan ToF shifts use the first center or centroid in ns and preserve gaps',()=>{
@@ -163,6 +163,15 @@ test('scan arrows preserve decimal places and stop at bounds, while Enter clamps
  input.value='12';
  input.dispatchEvent(new Event('blur'));
  assert.equal(input.value,'10');
+ for(const min of ['0.1','0.000001']){
+  input.min=min;
+  input.value='0';
+  key('Enter');
+  assert.equal(input.value,min);
+  input.selectionStart=min.length;
+  key('ArrowDown');
+  assert.equal(input.value,min);
+ }
 });
 
 test('scan endpoints follow saved DAC and trap-specific AFG limits',()=>{

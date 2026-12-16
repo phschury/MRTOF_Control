@@ -6,7 +6,7 @@ import http from 'node:http';
 import {prepareRunPanel} from './acquisition-png.js';
 import {MCS_PORT,prepareMcsAcquisition,readMcsState,readMcsSpectrum,startMcsAcquisition,stopMcsAcquisition} from './mcs.js';
 import {createMcsMonitor} from './mcs-monitor.js';
-import {TEMPERATURE_MONITOR_PORT,readMrtofTemperature} from './temperature-monitor.js';
+import {TEMPERATURE_MONITOR_PORT,readTemperatureWithFallback} from './temperature-monitor.js';
 import {prepareMcsFit,runMcsFit} from './mcs-fit.js';
 import {kekVoltageFieldIds,readKekHv,readKekTemperatures,readKekCalibration,kekVoltageCommand,writeAndReadKekVoltage} from './kek-hv.js';
 import {readFile,writeFile,rename,unlink} from 'node:fs/promises';
@@ -122,7 +122,7 @@ export function createApp({live=false,scanDevices,scanOptions,afgReader=readAfg,
   const port=preferences.temperatureMonitorPort;
   if(port&&!/^\d+$/.test(port))throw Error('Enter a valid Temperature Monitor port in Preferences.');
   const target=config({ip:preferences.temperatureMonitorIP,port:port?Number(port):TEMPERATURE_MONITOR_PORT});
-  return readMrtofTemperature(target,startMs,endMs);
+  return readTemperatureWithFallback(target,startMs,endMs);
  }});
  function configuredTrapDacRead(){
   const preferences=settings.devicePreferences;

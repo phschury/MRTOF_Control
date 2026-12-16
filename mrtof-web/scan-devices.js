@@ -2,11 +2,11 @@ import {readScanStatus,readScanSettings,readScanRoi} from './mcs.js';
 import {readTrapDacChannel,trapDacReadPlan} from './trap-dac.js';
 import {trapVoltageCounts,trapReadbackDiffers,scanBounds} from './public/trap-voltages.js';
 import {writeScanAfg,allowedAmplitude} from './afg.js';
-import {readMrtofTemperature,TEMPERATURE_MONITOR_PORT} from './temperature-monitor.js';
+import {readLatestTemperature,TEMPERATURE_MONITOR_PORT} from './temperature-monitor.js';
 import {config} from './protocol.js';
 
 export function liveScanDevices(input,plan,{prefs,target,trapSource,readRf,dacWriter,
- dacReader=readTrapDacChannel,rfWriter=writeScanAfg,temperatureReader=readMrtofTemperature}){
+ dacReader=readTrapDacChannel,rfWriter=writeScanAfg,temperatureReader=readLatestTemperature}){
  if(!target)throw Error('Configure the MCS before scanning.');
  const {parameter,selection:trap}=input;
  let original,write;
@@ -57,8 +57,7 @@ export function liveScanDevices(input,plan,{prefs,target,trapSource,readRf,dacWr
   spectrum:settings=>readScanRoi(target,plan.channel,plan.roi,settings),
   async temperature(){
    if(!prefs.temperatureMonitorIP)return null;
-   const end=Date.now()-1000;
-   return temperatureReader(config({ip:prefs.temperatureMonitorIP,port:Number(prefs.temperatureMonitorPort)||TEMPERATURE_MONITOR_PORT}),end-1000,end);
+   return temperatureReader(config({ip:prefs.temperatureMonitorIP,port:Number(prefs.temperatureMonitorPort)||TEMPERATURE_MONITOR_PORT}));
   }};
 }
 

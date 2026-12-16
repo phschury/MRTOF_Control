@@ -1,7 +1,7 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import {openScanFile,analyzeScanPoint} from './scan-results.js';
 import {randomUUID} from 'node:crypto';
-import {scanParameters, scanBounds, trapDacPhases} from './public/trap-voltages.js';
+import {minimumScanStep, scanParameters, scanBounds, trapDacPhases} from './public/trap-voltages.js';
 
 export function scanPlan(input, preferences) {
   const {type, selection, parameter, lower, upper, step, seconds, initialFrequency} = input ?? {};
@@ -13,9 +13,12 @@ export function scanPlan(input, preferences) {
   if (error) throw Error(error);
   if (![lower, upper, step, seconds].every(Number.isFinite)) throw Error('Enter all four scan values.');
   if (lower < min || upper > max || lower >= upper) throw Error('Choose increasing limits within the allowed range.');
-  if (step <= 0 || seconds <= 0) throw Error('Step size and time per step must be positive.');
-  const intervals = (upper - lower) / step;
-  const count = 1 + Math.floor(intervals + 4 * Number.EPSILON * Math.max(1, intervals));
+  const minimum = minimumScanStep(field.unit);
+  if (step < minimum) throw Error('Minimum step size is ' + minimum + ' ' + field.unit + '.');
+  if (seconds <= 0) throw Error('Time per step must be positive.');
+  // Subtracting nearby MHz endpoints can lose precision at 1 Hz spacing.
+  const tolerance = 4 * Number.EPSILON * Math.max(Math.abs(lower), Math.abs(upper), upper - lower);
+  const count = 1 + Math.floor((upper - lower + tolerance) / step);
   const dwell = seconds * 1000;
   const settling = input.settling === undefined ? 0.5 : input.settling;
   if(!Number.isFinite(settling)||settling<0||settling*1000>2147483647)throw Error('Enter a valid nonnegative settling time.');

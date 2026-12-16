@@ -9,7 +9,8 @@ import {createApp} from '../server.js';
 import {compile} from '../protocol.js';
 import {enableSpectrumPan, initializeMcsPlot, markerLabelOffsets, MCS_VIEW_REFRESH_MS, spectrumTrace, spectrumCountRange, rateContextRegion, rateTraces, rateHoverValue, rateHistoryCsv} from '../public/mcs-spectrum.js';
 import {createMcsMonitor,createMcsRateHistory,MCS_REFRESH_MS} from '../mcs-monitor.js';
-import {readMrtofTemperature} from '../temperature-monitor.js';
+import {liveScanDevices} from '../scan-devices.js';
+import {readLatestTemperature,readTemperatureWithFallback,readMrtofTemperature} from '../temperature-monitor.js';
 import {acquisitionTimingOverrides, memoHeader, predictIonTof} from '../public/acquisition.js';
 
 test('ToF adds one lap only below 10% of the predicted ion’s b after FPGA ejection',()=>{
@@ -1750,4 +1751,48 @@ test('scan reads packed sweep counts and only the selected TAG interval',async()
  const bins=await readScanRoi(target,1,roi,settings,connect);
  assert.deepEqual(bins.counts,[7,8,9]);
  assert.equal(commands.at(-1),':D:0:1:2345:3');
+});
+
+test('Temperature history falls back once on missing data or transport failure, scans request latest directly',async()=>{
+ const target={ip:'192.0.2.1',port:5001};
+ const latest={temperatureC:23,temperatureSigmaC:0};
+ const valid=Buffer.alloc(8), missing=Buffer.alloc(8);
+ valid.writeFloatBE(23);
+ missing.writeFloatBE(NaN);
+ const requests=[];
+ let replies;
+ const options={connect(){
+  const socket=new EventEmitter();
+  socket.destroy=()=>{};
+  socket.write=request=>{
+   requests.push([Number(request.readBigUInt64BE(1)),Number(request.readBigUInt64BE(9))]);
+   const reply=replies.shift();
+   if(reply)socket.emit('data',reply);
+   socket.emit('close');
+  };
+  queueMicrotask(()=>socket.emit('connect'));
+  return socket;
+ }};
+ function checkLatest(){
+  const [start,end]=requests.pop();
+  assert.equal(start,end);
+  assert.ok(start>Date.now()/1000);
+  assert.equal(requests.length,0);
+ }
+ for(const first of [valid,missing,null]){
+  replies=[first,valid];
+  assert.deepEqual(await readTemperatureWithFallback(target,1000,31000,options),latest);
+  assert.deepEqual(requests.shift(),[1,31]);
+  if(first!==valid)checkLatest();
+  else assert.equal(requests.length,0);
+ }
+ replies=[missing,missing];
+ assert.equal(await readTemperatureWithFallback(target,1000,31000,options),null);
+ assert.deepEqual(requests.shift(),[1,31]);
+ checkLatest();
+ replies=[valid];
+ const scan=liveScanDevices({}, {}, {target,prefs:{temperatureMonitorIP:target.ip},
+  temperatureReader:address=>readLatestTemperature(address,options)});
+ assert.deepEqual(await scan.temperature(),latest);
+ checkLatest();
 });

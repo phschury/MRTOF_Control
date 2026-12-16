@@ -30,6 +30,21 @@ test('scan plans validate inputs, honor saved limits and count decimal steps',()
  assert.equal(scanPlan(dc,{dacVersion:'140V'}).count,512);
 });
 
+test('minimum steps apply to voltage, amplitude, phase and MHz frequency scans',()=>{
+ const prefs={dacVersion:'100V',flatAfgMaxVpp:2};
+ for(const [changes,step] of [
+  [{type:'dc',selection:'cool',parameter:'flat-cool-f1'},0.1],
+  [{parameter:'flat-v-afg'},0.1],
+  [{parameter:'flat-phase'},0.1],
+  [{parameter:'flat-frequency',initialFrequency:1},0.000001],
+ ]){
+  const input={...config,...changes,lower:1,upper:1+step,step};
+  assert.equal(scanPlan(input,prefs).count,2);
+  for(const invalid of [0,-step,step*0.99])
+   assert.throws(()=>scanPlan({...input,step:invalid},prefs),/Minimum step size/);
+ }
+});
+
 async function client(t,live=false,options={}){
  const dir=await mkdtemp(join(tmpdir(),'scan-'));
  const settingsFile=join(dir,'settings.json');
@@ -139,6 +154,9 @@ test('live route with injected devices settles, samples, restores and writes exc
  const [header,line,second]=data.split('\r\n\r\n')[1].split('\r\n');
  assert.ok(second);
  const fields=header.split('\t');
+ assert.deepEqual(fields.slice(0,8),['value','start_UTC','end_UTC','elapsed_s','start_sweep','end_sweep',
+  'temperature_C','temperature_C_uncertainty']);
+ for(const point of [line,second])assert.equal(point.split('\t').length,fields.length);
  const row=Object.fromEntries(fields.map((key,i)=>[key,line.split('\t')[i]]));
  assert.equal(row.center_source,'centroid');
  assert.equal(Number(row.center_us),1.001);

@@ -3,10 +3,10 @@ import {join,relative,isAbsolute,sep} from 'node:path';
 import {ensureDataSubdirectory,verifyDataDirectory} from './data-server-storage.js';
 import {prepareMcsFit,fitMcsResidual} from './mcs-fit.js';
 
-const columns=['value','start_UTC','end_UTC','elapsed_s','start_sweep','end_sweep',
- 'temperature_C','counts','rate_Hz','center_us','amplitude','sigma_ns','leftTail_ns','rightTail_ns',
+const measurements=['temperature_C','counts','rate_Hz','center_us','amplitude','sigma_ns','leftTail_ns','rightTail_ns',
  'FWHM_ns','FWTM_ns','MRP_half','MRP_tenth','skewness_percent'];
-const fields=columns.flatMap(name=>[name,name+'_uncertainty']);
+const fields=['value','start_UTC','end_UTC','elapsed_s','start_sweep','end_sweep',
+ ...measurements.flatMap(name=>[name,name+'_uncertainty'])];
 const clean=value=>String(value??'NAN').replace(/[\r\n\t]/g,' ');
 const inside=(root,path)=>{
  const part=relative(root,path);
