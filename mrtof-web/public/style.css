@@ -366,8 +366,8 @@ body {
   margin: 0;
   padding: 18px;
   box-sizing: border-box;
-  height: 100vh;
-  height: 100dvh;
+  height: calc(100 * var(--layout-vh, 1vh));
+  height: calc(100 * var(--layout-vh, 1dvh));
   overflow: hidden;
 }
 .system-shell {
@@ -488,7 +488,7 @@ body {
 .mcs-detached-rate .mcs-rate-heading { padding: 8px 8px 8px 66px; }
 .mcs-detached-rate .mcs-latest-rate-read { margin-left: 0; text-align: left; }
 .mcs-detached-rate #mcsRatePlot { height: 100%; }
-.mcs-detached-spectrum main { height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.mcs-detached-spectrum main { height: calc(100 * var(--layout-vh, 1dvh)); display: grid; grid-template-rows: auto minmax(0, 1fr); }
 .mcs-detached-spectrum #mcsSpectrumPlot { height: 100%; }
 .mcs-detached-spectrum #mcsSpectrumPlot .annotation { cursor: ns-resize; touch-action: none; }
 .mcs-spectrum-ion-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; column-gap: 8px; padding: 8px; }
@@ -531,16 +531,16 @@ body {
   flex: 0 0 24px;
 }
 @media (min-width: 701px) and (max-height: 620px) {
-  #mcsSpectrumPlot, #mcsRatePlot { height: clamp(120px, calc(100dvh - 350px), 250px); }
+  #mcsSpectrumPlot, #mcsRatePlot { height: clamp(120px, calc(calc(100 * var(--layout-vh, 1dvh)) - 350px), 250px); }
 }
-@media (max-width: 700px) {
-  .system-header h1 { font-size: clamp(18px, 4vw, 28px); margin-bottom: 8px; }
+@container control-layout (max-width: 700px) {
+  .system-header h1 { font-size: clamp(18px, calc(4 * var(--layout-vw, 1vw)), 28px); margin-bottom: 8px; }
   .mcs-plot-grid { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   /* Reserve room for the active scan below the two stacked plots. */
   .system-header:has(#scanBanner:not([hidden])) :is(#mcsSpectrumPlot, #mcsRatePlot) {
-    height: clamp(120px, calc((100dvh - 525px) / 2), 250px);
+    height: clamp(120px, calc((calc(100 * var(--layout-vh, 1dvh)) - 525px) / 2), 250px);
   }
-  #mcsSpectrumPlot, #mcsRatePlot { height: clamp(120px, calc((100dvh - 275px) / 2), 250px); }
+  #mcsSpectrumPlot, #mcsRatePlot { height: clamp(120px, calc((calc(100 * var(--layout-vh, 1dvh)) - 275px) / 2), 250px); }
 }
 
 .system-tabs {
@@ -551,7 +551,7 @@ body {
   padding-inline: 5px;
 }
 
-@media (max-width: 700px) {
+@container control-layout (max-width: 700px) {
   .system-tabs { flex-wrap: nowrap; overflow-x: auto; white-space: nowrap; }
   .system-tabs a { flex: none; }
 }
@@ -813,7 +813,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-@media (max-width: 640px) {
+@container control-layout (max-width: 640px) {
   #scanBanner:not([hidden]) { flex-wrap: wrap; gap: 0.25rem 0.5rem; }
   #scanProgress { flex: 1; }
   #scanEstimate { order: 1; flex-basis: 100%; }
@@ -846,7 +846,7 @@ body {
 .scan-axes label:first-child { color: #14745f; }
 .scan-axes label:last-child { color: #a95012; text-align: right; }
 .scan-axes select { color: inherit; }
-#scanPlot { width: 100%; height: clamp(260px, 36vh, 420px); }
+#scanPlot { width: 100%; height: clamp(260px, calc(36 * var(--layout-vh, 1vh)), 420px); }
 
 .trap-preset-dialog {
   box-sizing: border-box;
@@ -949,7 +949,7 @@ body {
   border-color: #d6a0a0;
 }
 
-@media (max-width: 480px) {
+@container control-layout (max-width: 480px) {
   .trap-preset-list-layout { grid-template-columns: 1fr; }
   .trap-preset-description { height: 7rem; }
 }
@@ -964,7 +964,7 @@ body {
 }
 
 .trap-dac-table-scroll {
-  max-height: 55vh;
+  max-height: calc(55 * var(--layout-vh, 1vh));
   overflow: auto;
   border: 1px solid #cbd5e1;
   border-radius: 0.35rem;
@@ -1409,12 +1409,12 @@ body {
 }
 
 #dataServerMountPoint { box-sizing: border-box; width: min(100%, 30rem); }
-#connectNasDialog { width: min(90vw, 30rem); box-sizing: border-box; }
+#connectNasDialog { width: min(calc(90 * var(--layout-vw, 1vw)), 30rem); box-sizing: border-box; }
 #connectNasForm:not([hidden]) { display: grid; gap: 8px; margin-bottom: 8px; }
 #connectNasForm label { display: grid; }
-#dataServerBrowser { width: min(90vw, 38rem); box-sizing: border-box; }
+#dataServerBrowser { width: min(calc(90 * var(--layout-vw, 1vw)), 38rem); box-sizing: border-box; }
 #dataServerFolderPath { overflow-wrap: anywhere; }
-#dataServerFolders { max-height: 42vh; overflow: auto; list-style: none; padding: 0; }
+#dataServerFolders { max-height: calc(42 * var(--layout-vh, 1vh)); overflow: auto; list-style: none; padding: 0; }
 #dataServerFolders button { width: 100%; text-align: left; overflow-wrap: anywhere; }
 #dataServerBrowser form { display: inline; }
 
@@ -1549,7 +1549,7 @@ body {
 .daq-global-reference h3 { margin: 0 0 8px; font-size: 1rem; }
 .daq-hint { font-size: .85rem; }
 
-@media (max-width: 610px) {
+@container control-layout (max-width: 610px) {
   .daq-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
@@ -1584,7 +1584,7 @@ body {
 }
 
 #acquisitionTimingDialog::backdrop,
-#mcsStateDialog { width: min(38rem, 92vw); max-height: 85vh; box-sizing: border-box; overflow: auto; }
+#mcsStateDialog { width: min(38rem, calc(92 * var(--layout-vw, 1vw))); max-height: calc(85 * var(--layout-vh, 1vh)); box-sizing: border-box; overflow: auto; }
 #mcsStateDialog h2, #mcsStateDialog dl { margin: 0; }
 #mcsStateDialog h3 { font-size: 1rem; margin: 1em 0 .4em; color: #194d72; }
 #mcsStateDialog dl { display: grid; grid-template-columns: 1fr 1fr; }
@@ -1592,7 +1592,7 @@ body {
 #mcsStateDialog dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 #mcsStateDialog::backdrop,
 #acquisitionDiagnosticsDialog::backdrop { background: rgb(23 40 57 / 50%); }
-#acquisitionDiagnosticsDialog { width: min(32rem, 90vw); box-sizing: border-box; }
+#acquisitionDiagnosticsDialog { width: min(32rem, calc(90 * var(--layout-vw, 1vw))); box-sizing: border-box; }
 #acquisitionHeaderPreview { max-height: none; overflow-wrap: anywhere; }
 #acquisitionDiagnosticsItems { overflow-wrap: anywhere; }
 .acquisition-timing-header h2, .acquisition-timing-header p { margin: 0 0 4px; }
@@ -1722,7 +1722,7 @@ body {
 #viewerError { color: #ac3025; }
 #viewerEmpty { margin: auto; padding: 1rem; text-align: center; }
 .scan-viewer #scanPlot { flex: 1 0 235px; height: auto; min-height: 0; }
-@media(max-width: 560px) {
+@container control-layout (max-width: 560px) {
   .scan-viewer main { padding: 0.6rem; }
   .scan-viewer h1 { flex-basis: 100%; text-align: left; }
   .scan-viewer button { font-size: 0.8rem; }
@@ -1748,3 +1748,6 @@ body {
 }
 #viewerFiles .scan-hidden { color: #64748b; background: #f8fafc; }
 #viewerFiles button { min-width: 2rem; font-weight: bold; margin-left: 0.4rem; padding: 0.25rem 0.5rem; }
+
+/* Responsive rules follow the layout width, including height-scaled desktops. */
+body { container: control-layout / inline-size; }

@@ -139,7 +139,7 @@
 #hvSetup {
   box-sizing: border-box;
   width: min(760px, calc(100% - 2rem));
-  max-height: 90vh;
+  max-height: calc(90 * var(--layout-vh, 1vh));
   padding: 0;
   border: 1px solid var(--hv-line);
   border-radius: .75rem;

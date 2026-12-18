@@ -1,3 +1,5 @@
+import {elementScale} from './layout-coordinates.js';
+
 import {afgDecimalValue,formatAfgDecimal} from './afg-status.js';
 
 // Shared validation uses the same stable field IDs as the Trap Voltages panel.
@@ -1323,8 +1325,9 @@ function bindScanMenu(plot, menu) {
   let viewer;
   function open(x, y) {
     menu.showPopover();
-    menu.style.left = Math.max(0, Math.min(x, innerWidth - menu.offsetWidth - 4)) + 'px';
-    menu.style.top = Math.max(0, Math.min(y, innerHeight - menu.offsetHeight - 4)) + 'px';
+    const scale = elementScale(plot);
+    menu.style.left = Math.max(0, Math.min(x / scale, innerWidth / scale - menu.offsetWidth - 4)) + 'px';
+    menu.style.top = Math.max(0, Math.min(y / scale, innerHeight / scale - menu.offsetHeight - 4)) + 'px';
     launch.focus({preventScroll:true});
   }
   plot.addEventListener('contextmenu', event => {

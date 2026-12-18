@@ -1,3 +1,5 @@
+import {elementScale,layoutRect} from './layout-coordinates.js';
+
 import {mcsDelayStepNs} from './acquisition-numbers.js';
 import {createMcsFitUI,roiShape,fitTrace,formatMeasurement as rateHoverValue} from './mcs-fit-ui.js';
 import {tagIonRoles,predictSpectrumIon,lookupIon,parseIonLabel,ionLabelKey,formatComposition,parseNubase} from './acquisition.js';
@@ -95,7 +97,7 @@ const finiteOrNull=value=>Number.isFinite(value)?value:null;
 export function rateContextRegion(plot,event) {
  const {xaxis,yaxis}=plot._fullLayout??{};
  if(!xaxis||!yaxis)return null;
- const rect=plot.getBoundingClientRect(),x=event.clientX-rect.left,y=event.clientY-rect.top;
+ const rect=layoutRect(plot),x=event.clientX/elementScale(plot)-rect.left,y=event.clientY/elementScale(plot)-rect.top;
  if(x<0||x>rect.width||y<yaxis._offset||y>yaxis._offset+yaxis._length)return null;
  if(x<xaxis._offset)return 'left';
  if(x>xaxis._offset+xaxis._length)return 'right';
@@ -683,7 +685,7 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
   const closeMenu = () => {rateMenu.hidden=true;};
   const openMenu = (region,x,y) => {
    if(!region){closeMenu();return;}
-   const bounds=rateMenu.parentElement.getBoundingClientRect();
+   const bounds=layoutRect(rateMenu.parentElement);
    for(const button of buttons){
     const area=button.dataset?.rateRegion??'plot';
     button.hidden=area!==region;
@@ -705,18 +707,18 @@ export function initializeMcsPlot({plot, status, selector, readButton, acquisiti
    const region=rateContextRegion(ratePlot,event);
    if(!region)return;
    event.preventDefault();event.stopPropagation();
-   openMenu(region,event.clientX,event.clientY);
+   openMenu(region,event.clientX/elementScale(ratePlot),event.clientY/elementScale(ratePlot));
   },true);
   ratePlot.addEventListener('contextmenu',event=>{
    const region=rateContextRegion(ratePlot,event);
    if(!region)return;
    event.preventDefault();event.stopPropagation();
-   openMenu(region,event.clientX,event.clientY);
+   openMenu(region,event.clientX/elementScale(ratePlot),event.clientY/elementScale(ratePlot));
   },true);
   ratePlot.addEventListener('keydown',event=>{
    if (event.key==='ContextMenu'||(event.shiftKey&&event.key==='F10')) {
     event.preventDefault();
-    const bounds=ratePlot.getBoundingClientRect();
+    const bounds=layoutRect(ratePlot);
     openMenu('plot',bounds.left+12,bounds.top+12);
    }
   });

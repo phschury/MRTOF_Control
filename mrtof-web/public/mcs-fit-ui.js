@@ -1,3 +1,5 @@
+import {elementScale,layoutRect} from './layout-coordinates.js';
+
 // Local ROI independent of the shared server-side zoom/rate selection.
 export function roiShape(roi) {
  return {type:'rect',xref:'x',yref:'paper',x0:roi[0],x1:roi[1],y0:0,y1:1,
@@ -19,8 +21,8 @@ const readKey=state=>JSON.stringify([sourceKey(state),state.spectrum?.readAt]);
 export function plotPosition(plot,event) {
  const {xaxis,yaxis}=plot._fullLayout??{};
  if(!xaxis||!yaxis||typeof xaxis.p2d!=='function')return null;
- const rect=plot.getBoundingClientRect();
- const x=event.clientX-rect.left-xaxis._offset,y=event.clientY-rect.top-yaxis._offset;
+ const rect=layoutRect(plot);
+ const x=(event.clientX/elementScale(plot))-rect.left-xaxis._offset,y=(event.clientY/elementScale(plot))-rect.top-yaxis._offset;
  if(x<0||x>xaxis._length||y<0||y>yaxis._length)return null;
  return {x,axis:xaxis,yaxis,left:rect.left+xaxis._offset};
 }
@@ -86,15 +88,15 @@ export function createMcsFitUI({plot,menu,expandButton,clearButton,clearFitButto
   if(!metricList.hidden){
    panel.style.fontSize=fontSize+'px';
    panel.style.width='max-content';
-   const contentWidth=panel.getBoundingClientRect().width;
+   const contentWidth=layoutRect(panel).width;
    if(contentWidth>geometry.width&&geometry.width>2){
     // Scale the content inside the two one-pixel borders when space is tight.
     fontSize*=(geometry.width-2)/(contentWidth-2);
     panel.style.fontSize=fontSize+'px';
    }
-   geometry=fitPanelGeometry(...panelBounds,panel.getBoundingClientRect().width);
+   geometry=fitPanelGeometry(...panelBounds,layoutRect(panel).width);
   }
-  const rect=plot.getBoundingClientRect(), parent=panel.parentElement.getBoundingClientRect();
+  const rect=layoutRect(plot), parent=layoutRect(panel.parentElement);
   Object.assign(panel.style,{visibility:'visible',
    left:rect.left-parent.left+xaxis._offset+geometry.x+'px',
    top:rect.top-parent.top+yaxis._offset+geometry.y+'px',
@@ -121,15 +123,15 @@ export function createMcsFitUI({plot,menu,expandButton,clearButton,clearFitButto
   if(!geometry)return;
   stop(event);handle.focus?.();
   panelDrag={pointerId:event.pointerId,
-   dx:event.clientX-geometry.axisLeft-geometry.x,dy:event.clientY-geometry.axisTop-geometry.y};
+   dx:(event.clientX/elementScale(plot))-geometry.axisLeft-geometry.x,dy:(event.clientY/elementScale(plot))-geometry.axisTop-geometry.y};
   handle.setPointerCapture(event.pointerId);
  });
  handle?.addEventListener('pointermove',event=>{
   if(!panelDrag||event.pointerId!==panelDrag.pointerId)return;
   stop(event);
   const geometry=layoutPanel();
-  if(geometry)movePanel(geometry,event.clientX-geometry.axisLeft-panelDrag.dx,
-   event.clientY-geometry.axisTop-panelDrag.dy);
+  if(geometry)movePanel(geometry,(event.clientX/elementScale(plot))-geometry.axisLeft-panelDrag.dx,
+   (event.clientY/elementScale(plot))-geometry.axisTop-panelDrag.dy);
  });
  for(const name of ['pointerup','pointercancel','lostpointercapture'])
   handle?.addEventListener(name,finishPanelDrag);
@@ -189,7 +191,7 @@ export function createMcsFitUI({plot,menu,expandButton,clearButton,clearFitButto
   prepareMenu?.(x,y);
   cancelExpansion();
   if(expandButton)expandButton.disabled=!roi||!state?.spectrum;
-  const bounds=menu.parentElement.getBoundingClientRect();
+  const bounds=layoutRect(menu.parentElement);
   if(modeButton)modeButton.textContent=getMode()==='markers'?'Line mode':'Point mode';
   if(scaleButton)scaleButton.textContent=getScale()==='log'?'Linear scale':'Log scale';
   clearButton.disabled=!roi;
@@ -210,7 +212,7 @@ export function createMcsFitUI({plot,menu,expandButton,clearButton,clearFitButto
   if(!drag||event.pointerId!==drag.pointerId)return;
   stop(event);
   const previous=releaseDrag();
-  const end=Math.max(0,Math.min(previous.axis._length,event.clientX-previous.left));
+  const end=Math.max(0,Math.min(previous.axis._length,(event.clientX/elementScale(plot))-previous.left));
   if(previous.expandFrom)cancelExpansion();
   if(commit&&Math.abs(end-previous.start)>=3&&previous.source===sourceKey(state)) {
    const bounds=[previous.axis.p2d(previous.start),previous.axis.p2d(end)].sort((a,b)=>a-b);
@@ -242,7 +244,7 @@ export function createMcsFitUI({plot,menu,expandButton,clearButton,clearFitButto
  plot.addEventListener('pointermove',event=>{
   if(!drag||event.pointerId!==drag.pointerId)return;
   stop(event);
-  const end=Math.max(0,Math.min(drag.axis._length,event.clientX-drag.left));
+  const end=Math.max(0,Math.min(drag.axis._length,(event.clientX/elementScale(plot))-drag.left));
   drag.preview.style.left=drag.axis._offset+Math.min(drag.start,end)+'px';
   drag.preview.style.width=Math.abs(end-drag.start)+'px';
  },true);
@@ -252,12 +254,12 @@ export function createMcsFitUI({plot,menu,expandButton,clearButton,clearFitButto
  plot.addEventListener('contextmenu',event=>{
   if(!plotPosition(plot,event))return;
   stop(event);
-  if(!event.ctrlKey&&!drag)openMenu(event.clientX,event.clientY);
+  if(!event.ctrlKey&&!drag)openMenu((event.clientX/elementScale(plot)),(event.clientY/elementScale(plot)));
  });
  plot.addEventListener('keydown',event=>{
   if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){
    event.preventDefault();
-   const bounds=plot.getBoundingClientRect();
+   const bounds=layoutRect(plot);
    openMenu(bounds.left+12,bounds.top+12);
   }
  });

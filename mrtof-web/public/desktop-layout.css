@@ -1,0 +1,19 @@
+/* Reference desktop: approximately quarter-width/full-height on a 4K display.
+   CSS zoom changes layout and renders text/SVG at the output resolution. */
+html:has(body.height-scaled) { overflow-x: auto; overflow-y: hidden; }
+body.height-scaled {
+  zoom: var(--desktop-scale, 1);
+  width: var(--desktop-width, 960px);
+  height: var(--desktop-height, 2000px);
+  margin: 0;
+  padding: 18px;
+  overflow: hidden;
+}
+body.height-scaled .system-shell { max-width: none; }
+/* Height-responsive plot shrinking must not apply a second scale. */
+body.height-scaled :is(#mcsSpectrumPlot, #mcsRatePlot) { height: 250px; }
+body.height-scaled #scanPlot { height: 420px; }
+
+@media print {
+  body.height-scaled { zoom: 1; width: auto; height: auto; overflow: visible; }
+}

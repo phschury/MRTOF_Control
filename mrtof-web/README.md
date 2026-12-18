@@ -21,6 +21,14 @@ MRTOF_LIVE=0 npm start
 
 Enter a literal device IP and direct FPGA TCP bridge port. The legacy source uses port 4001. Do not point this client at the separate high-level LabVIEW TCP server.
 
+## Desktop layout
+
+The main control page scales uniformly with browser content height. A 2,000 CSS-pixel content height uses the original text, control and plot sizes; other heights scale them proportionally. This reference approximates a full-height 4K desktop window. Display scaling and browser toolbars affect the available content height.
+
+The minimum interface width is 960 reference pixels, scaled by the same factor. Narrower windows expose a horizontal scrollbar instead of stacking the plots or switching to a mobile layout. Wider windows expand the panels and plots. The header, both plots and tabs remain above the independently scrolling control page. Detached plot windows retain their independent sizing. Acquisition panel PNGs use unscaled layout dimensions.
+
+The reference height and minimum width are defined in `public/desktop-layout.js`. This desktop behavior intentionally also applies to narrow windows; a separate mobile interface is deferred.
+
 ## Basic workflow
 
 - **Load File:** load the parameters held by Node.js. Startup does this automatically, without accessing the device.
