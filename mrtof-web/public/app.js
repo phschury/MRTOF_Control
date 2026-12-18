@@ -1,3 +1,4 @@
+import {configureTransferScan} from './transfer-section.js';
 import {initializeTrapScans,bindTrapKeys,bindAmplitudeInput,bindFrequencyInput} from './trap-voltages.js';
 import {afgDecimalValue,afgNames,afgConfiguration,afgStatus,formatAfgDecimal,populateAfgInputs} from './afg-status.js';
 import { acquisitionTimingOverrides, calibratedNoLapTime } from './acquisition.js';
@@ -6,7 +7,7 @@ import {durationsFromTicks,roundTimingInput} from './durations.js';
 import {chartFromReadback} from './readback.js';
 import {plotTiming} from './timing-plot.js';
 import {renderFpgaTimings} from './timing-table.js';
-import {createDeviceVersionController} from './device-preferences.js';
+import {createDeviceVersionController,createHvSources} from './device-preferences.js';
 import {acquisitionNumber} from './acquisition-numbers.js';
 const $=id=>document.getElementById(id);
 const controlClient=Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
@@ -73,8 +74,12 @@ const preferencesStatus=$('preferencesStatus');
 const savePreferencesButton=preferencesForm.querySelector('button[type="submit"]');
 const preferenceIDs=Object.keys(connectionFields);
 const connectionIDs=preferenceIDs.filter(id=>!id.endsWith('Version'));
-const preferenceValues=()=>Object.fromEntries(connectionIDs.map(id=>[id,$(id).value.trim()]));
-const versionLabels={fpgaVersion:'FPGA',mrtofHvVersion:'MRTOF HV',dacVersion:'16-ch DAC',steererVersion:'Steerer',mcsVersion:'MCS'};
+const hvSources=createHvSources(preferencesForm,request);
+const preferenceValues=()=>({
+ ...Object.fromEntries(connectionIDs.map(id=>[id,$(id).value.trim()])),
+ hvSources:hvSources.read(),
+});
+const versionLabels={fpgaVersion:'FPGA',dacVersion:'16-ch DAC',steererVersion:'Steerer',mcsVersion:'MCS'};
 const scans=initializeTrapScans(document.querySelector('[data-page="trap-voltages"]'));
 const versionController=createDeviceVersionController({
  onVersionSaved:scans.setPreferences,
@@ -225,8 +230,10 @@ function showAfgReadings({configuration,readings},refresh=false){
   }
 }
 function showDevicePreferences(values){
+
  applyAfgLimits(values);
  for(const id of preferenceIDs)if(typeof values[id]==='string')$(id).value=values[id];
+ hvSources.show(values.hvSources);
  updateAfgChannels();
  versionController.synchronize(values);
 }
@@ -236,7 +243,7 @@ async function saveDevicePreferences(importBrowserSettings=false){
  const submitted=preferenceValues();
  try{
   const {devicePreferences}=await request('device-preferences',{devicePreferences:submitted,importBrowserSettings});
-  if(connectionIDs.every(id=>$(id).value.trim()===submitted[id]))showDevicePreferences(devicePreferences);
+  if(JSON.stringify(preferenceValues())===JSON.stringify(submitted))showDevicePreferences(devicePreferences);
   else {applyAfgLimits(devicePreferences);versionController.synchronize(devicePreferences);}
   preferencesStatus.textContent='Device preferences saved on the server.';
  }catch(error){
@@ -252,11 +259,13 @@ preferencesForm.addEventListener('submit',event=>{
 
 const session=await(await fetch('/api/session')).json();
 scans.setTimeZone(session.nodeTimeZone);
+configureTransferScan({timeZone:session.nodeTimeZone});
 const scanToggle=$('scanToggle'),scanStop=$('scanStop'),scanStatus=$('scanStatus');
 const simulation=session.mode==='SIMULATION';
 let scanState,scanPending=false,acquisitionPath;
 export function updateScanFolder(path){
  acquisitionPath=path;
+ configureTransferScan({folder:path,platform:session.nodePlatform});
  if(!scanState?.running)scans.setFolder(path,session.nodePlatform);
 }
 

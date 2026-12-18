@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MRTOF Control System</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/mrtof-voltages.css"><link rel="stylesheet" href="/desktop-layout.css"><script src="/desktop-layout.js" defer></script></head><body class="height-scaled"><main class="system-shell"><header class="system-header"><h1>MRTOF Control System</h1>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MRTOF Control System</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/mrtof-voltages.css"><link rel="stylesheet" href="/desktop-layout.css"><script src="/desktop-layout.js" defer></script><link rel="stylesheet" href="/transfer-section.css"></head><body class="height-scaled"><main class="system-shell"><header class="system-header"><h1>MRTOF Control System</h1>
 <section class="mcs-spectrum-panel" aria-labelledby="mcsSpectrumTitle">
   <div class="mcs-spectrum-heading">
     <h2 id="mcsSpectrumTitle">MCS Spectrum</h2>
@@ -93,12 +93,6 @@
           <td><select id="fpgaVersion" aria-label="FPGA version"><option value="Wada">Wada</option><option value="Pico" disabled>Pico</option></select></td>
         </tr>
         <tr>
-          <th scope="row">MRTOF HV</th>
-          <td><span class="device-ip"><input id="mrtofHvIP" aria-label="MRTOF HV IP" spellcheck="false"></span></td>
-          <td><input id="mrtofHvPort" aria-label="MRTOF HV TCP port" inputmode="numeric" placeholder="5001"></td>
-          <td><select id="mrtofHvVersion" aria-label="MRTOF HV version"><option value="Schury V1">Schury V1</option><option value="Schury V2" disabled>Schury V2</option><option value="Iseg" disabled>Iseg</option></select></td>
-        </tr>
-        <tr>
           <th scope="row">16-ch DAC</th>
           <td><span class="device-ip"><input id="dacIP" aria-label="16-ch DAC IP" spellcheck="false"></span></td>
           <td><input id="dacPort" aria-label="16-ch DAC port" inputmode="numeric" placeholder="5001"></td>
@@ -124,6 +118,22 @@
         </tr>
       </tbody>
     </table>
+    <h3 id="hv-sources-heading">High-Voltage Sources</h3>
+    <table class="device-fields hv-sources" aria-labelledby="hv-sources-heading">
+      <thead><tr><th scope="col">Name</th><th scope="col">IP</th><th scope="col">Port</th><th scope="col">Version</th><th></th></tr></thead>
+      <tbody id="hvSourceRows">
+        <tr data-source="mrtof">
+          <th scope="row"><input class="hv-source-name" aria-label="Source name" value="MRTOF HV" required maxlength="80"></th>
+          <td><span class="device-ip"><input id="mrtofHvIP" aria-label="MRTOF HV IP" spellcheck="false"></span></td>
+          <td><input id="mrtofHvPort" aria-label="MRTOF HV TCP port" inputmode="numeric" placeholder="5001"></td>
+          <td><select id="mrtofHvVersion" aria-label="MRTOF HV version"><option value="Schury V1">Schury V1</option><option value="Schury V2" disabled>Schury V2</option><option value="Iseg NHR">Iseg NHR</option><option value="Iseg ..." disabled>Iseg ...</option></select></td>
+          <td><button type="button" aria-label="Remove high-voltage source">[−]</button></td>
+        </tr>
+      </tbody>
+    </table>
+    <button type="button" id="addHvSource" aria-label="Add high-voltage source">[+]</button>
+    <button type="button" id="restoreMrtofHv" hidden>Restore MRTOF HV connection</button>
+    <div id="nhrStatus" class="note" role="status"></div>
     <h3 id="function-generators-heading">Function Generators</h3>
     <table class="device-fields function-generators" aria-labelledby="function-generators-heading">
       <thead>
@@ -491,7 +501,82 @@
   </dialog>
 </section>
 <section class="system-page" data-page="transfer-section" hidden>
-  <h2>Transfer Section</h2>
+  <div class="transfer-heading"><h2>Transfer Section</h2><div class="trap-actions">
+    <button id="transferLoadPreset" type="button" aria-haspopup="dialog">Load</button>
+    <button id="transferSavePreset" type="button" aria-haspopup="dialog">Save</button>
+    <button id="transferSources" type="button" aria-haspopup="dialog">Define Sources</button>
+    <button id="transferScanToggle" type="button" aria-expanded="false" aria-controls="transferScanSettings">Scan Parameters</button>
+  </div></div>
+  <div id="transferPresetStatus" class="note" role="status"></div>
+  <div class="transfer-diagram" id="transferDiagram" aria-label="Transfer electrode voltages">
+    <img class="transfer-trap" src="/trap-assembly.png" alt="Trap assembly">
+    <img class="transfer-steerer" src="/steerer.png" alt="Transfer steerer electrodes">
+    <svg class="transfer-hardware" viewBox="0 0 1040 570" aria-hidden="true">
+      <g fill="#aaa" stroke="#555" stroke-width="2">
+        <path d="M185 275h8v48h-8z M207 275h8v48h-8z M229 275h8v48h-8z M185 337h8v48h-8z M207 337h8v48h-8z M229 337h8v48h-8z"/>
+        <path d="M690 301h260a28 28 0 0 1 0 56H690z"/><ellipse cx="690" cy="329" rx="25" ry="28" fill="#d4d4cd"/>
+      </g>
+      <path d="M645 536h130v-73h58v73h173" fill="none" stroke="#333" stroke-width="2"/>
+    </svg>
+  </div>
+  <div id="transferScanSettings" class="transfer-scan" hidden role="group" aria-label="Transfer single-parameter scan">
+    <div class="scan-filters"><label>Parameter<select id="transferScanParameter"></select></label></div>
+    <div class="scan-range" id="transferScanRange"></div>
+    <div class="scan-output"><label>Output folder<input id="transferScanFolder" type="text" autocomplete="off"></label><label>Filename<input id="transferScanFilename" type="text" autocomplete="off"></label></div>
+    <p class="note" role="status">Scan setup preview · Supply drivers will be added later.</p>
+    <button type="button" disabled title="Supply drivers are not yet connected">Start Scan</button>
+    <div class="scan-axes"><label>Left axis<select id="transferScanLeft"></select></label><label>Right axis<select id="transferScanRight"></select></label></div>
+    <div id="transferScanPlot" role="img" aria-label="Transfer parameter scan preview"></div>
+  </div>
+  <dialog id="transferSaveDialog" class="trap-preset-dialog" aria-labelledby="transferSaveTitle">
+    <h2 id="transferSaveTitle">Save Transfer Voltage Preset</h2>
+    <form id="transferSaveForm" method="dialog">
+      <label for="transferPresetName">Name <small id="transferPresetNameCount">0 / 40</small></label>
+      <input type="text" id="transferPresetName" name="name" maxlength="40" required autofocus>
+      <label for="transferPresetDescription">Description <small id="transferPresetDescriptionCount">0 / 256</small></label>
+      <textarea id="transferPresetDescription" name="description" maxlength="256" rows="4"></textarea>
+      <label for="transferSaveNames">Saved names</label>
+      <select id="transferSaveNames" class="preset-save-names" size="5"></select>
+      <p id="transferSaveStatus" class="trap-dialog-status" role="status"></p>
+      <div class="trap-actions trap-dialog-actions">
+        <button id="transferSaveConfirm" type="submit">Save</button>
+        <button id="transferSaveCancel" type="button">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="transferLoadDialog" class="trap-preset-dialog" aria-labelledby="transferLoadTitle">
+    <h2 id="transferLoadTitle">Load Transfer Voltage Preset</h2>
+    <div class="trap-preset-list-layout">
+      <div>
+        <label for="transferPresetList">Name</label>
+        <select id="transferPresetList" size="8" aria-label="Saved preset names"></select>
+      </div>
+      <div>
+        <span id="transferDescriptionHeading">Description</span>
+        <div id="transferSelectedDescription" class="trap-preset-description" role="region" aria-labelledby="transferDescriptionHeading" aria-live="polite">Select a preset.</div>
+      </div>
+    </div>
+    <p id="transferLoadStatus" class="trap-dialog-status" role="status"></p>
+    <div class="trap-actions trap-dialog-actions">
+      <button id="transferLoadConfirm" type="button" disabled>Load</button>
+      <button id="transferLoadCancel" type="button">Cancel</button>
+      <button id="transferDeletePreset" type="button" disabled>Delete</button>
+    </div>
+  </dialog>
+  <dialog id="transferSourceDialog" class="trap-preset-dialog" aria-labelledby="transferSourceTitle">
+    <h2 id="transferSourceTitle">Define Transfer Sources</h2>
+    <p class="note">Assignments stay in this tab until reload. They do not control hardware.</p>
+    <form id="transferSourceForm" method="dialog" autocomplete="off">
+      <table>
+        <thead><tr><th scope="col">Voltage</th><th scope="col">Power supply</th><th scope="col">Channel</th></tr></thead>
+        <tbody id="transferSourceRows"></tbody>
+      </table>
+      <div class="trap-actions trap-dialog-actions">
+        <button type="submit">Apply</button>
+        <button id="transferSourceClose" type="button">Cancel</button>
+      </div>
+    </form>
+  </dialog>
 </section>
 <section class="system-page" data-page="mrtof-voltages" hidden>
   <div class="hv-toolbar">
@@ -880,4 +965,4 @@
     </table>
   </div>
 </section></div>
-<details class="panel"><summary>Notes and device readback</summary><p>This ports the basic Python calculator, including its limitations: BN2 uses timing slots 50 and 51. The device’s BN output mask must select bit 24 for the second pulse. Align FT RF bursts applies LabVIEW RF alignment to both TAGs. Veto Lead and Tail set the windows around both FT ejections in slots 52–55. Leave both blank to clear those slots on the next write. FPGA output routing and polarity are set on the device. MF and phase modes are unavailable. FTthru1/2, x1 and extra are unused. Writes cover base timing registers only; Z00 may also apply existing extended banks. Readback describes staged memory, not active output state.</p><pre id="log"></pre></details></section></div></main><script src="/vendor/plotly/plotly-basic.min.js" defer></script><script type="module" src="/app.js"></script><script type="module" src="/mcs-spectrum.js"></script><script type="module" src="/acquisition-panel.js"></script><script type="module" src="/mrtof-voltages.js"></script><script type="module" src="/trap-voltages.js"></script></body></html>
+<details class="panel"><summary>Notes and device readback</summary><p>This ports the basic Python calculator, including its limitations: BN2 uses timing slots 50 and 51. The device’s BN output mask must select bit 24 for the second pulse. Align FT RF bursts applies LabVIEW RF alignment to both TAGs. Veto Lead and Tail set the windows around both FT ejections in slots 52–55. Leave both blank to clear those slots on the next write. FPGA output routing and polarity are set on the device. MF and phase modes are unavailable. FTthru1/2, x1 and extra are unused. Writes cover base timing registers only; Z00 may also apply existing extended banks. Readback describes staged memory, not active output state.</p><pre id="log"></pre></details></section></div></main><script src="/vendor/plotly/plotly-basic.min.js" defer></script><script type="module" src="/app.js"></script><script type="module" src="/mcs-spectrum.js"></script><script type="module" src="/acquisition-panel.js"></script><script type="module" src="/mrtof-voltages.js"></script><script type="module" src="/trap-voltages.js"></script><script type="module" src="/transfer-section.js"></script></body></html>

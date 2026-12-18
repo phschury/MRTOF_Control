@@ -891,8 +891,8 @@ body {
 }
 
 .preset-save-names,
-#trapSaveForm input, #hvSaveForm input,
-#trapSaveForm textarea, #hvSaveForm textarea,
+#trapSaveForm input, #hvSaveForm input, #transferSaveForm input,
+#trapSaveForm textarea, #hvSaveForm textarea, #transferSaveForm textarea,
 #trapPresetList, #hvPresetList,
 .trap-preset-description {
   box-sizing: border-box;
@@ -907,11 +907,11 @@ body {
   margin: 0;
 }
 
-#trapSaveForm input, #hvSaveForm input {
+#trapSaveForm input, #hvSaveForm input, #transferSaveForm input {
   margin-bottom: 0.85rem;
 }
 
-#trapSaveForm textarea, #hvSaveForm textarea {
+#trapSaveForm textarea, #hvSaveForm textarea, #transferSaveForm textarea {
   resize: vertical;
   min-height: 4rem;
 }
@@ -1369,6 +1369,20 @@ body {
 .device-fields td:last-child {
   width: 23%;
 }
+
+.device-fields.hv-sources { max-width: 46rem; }
+.hv-sources td:nth-child(4) { width: 22%; }
+.hv-sources td:last-child { width: 1%; }
+.hv-sources .hv-source-name {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  padding: 3px 0;
+}
+.hv-sources .hv-source-name:is(:hover,:focus) { background: white; border-color: #94a3b8; }
+.hv-sources button, #addHvSource { width: auto; min-width: 0; padding: 2px 7px; white-space: nowrap; }
+#addHvSource { margin: 4px 6px; }
 
 .function-generators { max-width: 48rem; }
 .function-generators td:nth-child(3) { width: 3.5rem; }

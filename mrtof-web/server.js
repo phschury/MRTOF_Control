@@ -1,3 +1,5 @@
+import {readNhr} from './nhr.js';
+import {isIPv4} from 'node:net';
 import {liveScanDevices,simulatedScanDevices} from './scan-devices.js';
 import {createScanner,scanPlan} from './parameter-scan.js';
 import {afgConfiguration} from './public/afg-status.js';
@@ -20,6 +22,7 @@ import {acquisitionNumberRules,timingReferenceNumberRules,validAcquisitionNumber
 import {fpgaEjectionTimes,durationsFromTicks,roundTimingInput} from './public/durations.js';
 import {chartFromReadback} from './public/readback.js';
 import {previewBN2VetoRegisters} from './bn2-veto.js';
+import {transferFields} from './public/transfer-section.js';
 import {createTrapPresetStore} from './trap-presets.js';
 import {defaultTrapDacConnections,validateTrapDacConnections,restoreSavedTrapDacConnections,trapVoltageFieldIds,trapVoltageCounts,validateTrapVoltages,validateTrapPreset} from './public/trap-voltages.js';
 import {readTrapDacSnapshot,trapDacReadPlan,writeAndReadTrapDacChannel} from './trap-dac.js';
@@ -33,7 +36,7 @@ const extraDeviceFields=['temperatureMonitorIP','temperatureMonitorPort',
 const plotPngNames=new Map([['spectrum','time-of-flight'],['rate','rate-meter']]);
 const pngSignature=Buffer.from('89504e470d0a1a0a','hex');
 const deviceVersions={
- fpgaVersion:['Wada'],mrtofHvVersion:['Schury V1'],
+ fpgaVersion:['Wada'],mrtofHvVersion:['Schury V1','Iseg NHR'],
  dacVersion:['','100V','140V','200V','350V'],steererVersion:['','100V','140V','200V','350V'],
  mcsVersion:['MCS6'],temperatureMonitorVersion:[''],
 };
@@ -43,6 +46,25 @@ const deviceChoices={...deviceVersions,
  referenceAfgChannel:afgChannels,flatAfgChannel:afgChannels,analyteAfgChannel:afgChannels,
  referenceAfgModel:afgModels,flatAfgModel:afgModels,analyteAfgModel:afgModels,
 };
+function normalizeHvSources(sources){
+ if(!Array.isArray(sources)||!sources.length)throw Error('Keep at least one high-voltage source.');
+ const ids=new Set(),names=new Set();
+ return sources.map(source=>{
+  if(!source||!['id','name','ip','port','version'].every(key=>typeof source[key]==='string'))
+   throw Error('Incomplete high-voltage source.');
+  const {id,version}=source;
+  const name=source.name.trim(),ip=source.ip.trim(),port=source.port.trim();
+  if(!/^[a-zA-Z0-9_-]{1,80}$/.test(id)||ids.has(id))throw Error('Invalid or repeated source ID.');
+  if(!name||name.length>80||names.has(name.toLowerCase()))throw Error('Give each high-voltage source a unique name of 1–80 characters.');
+  if(ip&&!isIPv4(ip))throw Error('Enter an IPv4 address or leave the IP blank for '+name+'.');
+  if(port&&(!/^\d+$/.test(port)||+port<1||+port>65535))throw Error('Enter a port from 1 to 65535 or leave it blank for '+name+'.');
+  if(!deviceChoices.mrtofHvVersion.includes(version))throw Error('Unsupported high-voltage source version.');
+  ids.add(id);
+  names.add(name.toLowerCase());
+  return {id,name,ip,port,version};
+ });
+}
+
 function normalizeDevicePreferences(values={}) {
  const preferences=Object.fromEntries([...deviceFields,...extraDeviceFields].map(field=>[
   field,typeof values[field]==='string'?values[field].trim():field==='port'?'4001':'']));
@@ -53,6 +75,14 @@ function normalizeDevicePreferences(values={}) {
  for(const key of limitFields){
   const value=values[key];
   preferences[key]=validLimit(value)?value.trim():'';
+ }
+ if(values.hvSources!==undefined){
+  preferences.hvSources=normalizeHvSources(values.hvSources);
+  // The original source alone backs the existing single-crate driver.
+  const primary=preferences.hvSources.find(source=>source.id==='mrtof');
+  preferences.mrtofHvIP=primary?.ip??'';
+  preferences.mrtofHvPort=primary?.port??'';
+  preferences.mrtofHvVersion=primary?.version??deviceChoices.mrtofHvVersion[0];
  }
  return preferences;
 }
@@ -78,13 +108,18 @@ function migrateParameters(input){
  };
 }
 
-export function createApp({live=false,scanDevices,scanOptions,afgReader=readAfg,afgPhaseWriter=writeAfgPhase,logTemperatures=false,logMcs=false,transport=exchange,trapDacReader=readTrapDacSnapshot,trapDacWriter=writeAndReadTrapDacChannel,mcsReader=(target,channel)=>readMcsSpectrum(target,channel,{includeBoth:true}),mcsStarter=startMcsAcquisition,mcsStopper=stopMcsAcquisition,nasAdminPort=0,nasConnector=connectNas,settingsFile=new URL('./settings.json',import.meta.url),trapPresetsFile=new URL('./trap-presets.json',import.meta.url),mrtofPresetsFile=new URL('./mrtof-presets.json',import.meta.url),host='127.0.0.1'}={}) {
+export function createApp({live=false,nhrReader=readNhr,scanDevices,scanOptions,afgReader=readAfg,afgPhaseWriter=writeAfgPhase,logTemperatures=false,logMcs=false,transport=exchange,trapDacReader=readTrapDacSnapshot,trapDacWriter=writeAndReadTrapDacChannel,mcsReader=(target,channel)=>readMcsSpectrum(target,channel,{includeBoth:true}),mcsStarter=startMcsAcquisition,mcsStopper=stopMcsAcquisition,nasAdminPort=0,nasConnector=connectNas,settingsFile=new URL('./settings.json',import.meta.url),trapPresetsFile=new URL('./trap-presets.json',import.meta.url),transferPresetsFile=new URL('./transfer-presets.json',import.meta.url),mrtofPresetsFile=new URL('./mrtof-presets.json',import.meta.url),host='127.0.0.1'}={}) {
  const trapPresets=createTrapPresetStore(trapPresetsFile);
  const mrtofPresets=createTrapPresetStore(mrtofPresetsFile,{
   validate:input=>validateTrapPreset(input,{fieldIds:kekVoltageFieldIds}),
   label:'MRTOF',
  });
- const presetRoutes=new Map([['/api/trap-presets',trapPresets],['/api/mrtof-presets',mrtofPresets]]);
+ const transferIds=transferFields.map(([id])=>id);
+ const transferPresets=createTrapPresetStore(transferPresetsFile,{
+  validate:input=>validateTrapPreset(input,{fieldIds:transferIds}),
+  label:'transfer',
+ });
+ const presetRoutes=new Map([['/api/transfer-presets',transferPresets],['/api/trap-presets',trapPresets],['/api/mrtof-presets',mrtofPresets]]);
 
  let trapDacReadInFlight=null,trapDacWriteInFlight=false;
  let mcsFitQueue=Promise.resolve();
@@ -205,6 +240,7 @@ export function createApp({live=false,scanDevices,scanOptions,afgReader=readAfg,
  const hvTarget=(ip,port)=>config({ip,port:port===80 ? 5001 : port??5001});
  const configuredHvTarget=()=>{
   const preferences=settings.devicePreferences;
+  if(preferences?.mrtofHvVersion==='Iseg NHR')return null;
   if(!preferences?.mrtofHvIP)return preferences ? null : lastHvTarget;
   return hvTarget(preferences.mrtofHvIP,preferences.mrtofHvPort ? Number(preferences.mrtofHvPort) : undefined);
  };
@@ -397,13 +433,13 @@ export function createApp({live=false,scanDevices,scanOptions,afgReader=readAfg,
      const start=query.get('target')===key&&Number.isSafeInteger(offset)&&offset>=0&&offset<=samples.length ? offset : 0;
      return reply(200,{target:key,start,next:samples.length,samples:samples.slice(start),error:state?.error,simulation:!live});
     }
-    const files={'/plotly-layout-scale.js':'plotly-layout-scale.js','/desktop-layout.css':'desktop-layout.css','/desktop-layout.js':'desktop-layout.js','/layout-coordinates.js':'layout-coordinates.js','/scan-viewer.html':'scan-viewer.html','/scan-viewer.js':'scan-viewer.js','/roi-rates.html':'roi-rates.html','/roi-rates.js':'roi-rates.js','/':'index.html','/afg-status.js':'afg-status.js','/rate-meter.html':'rate-meter.html','/spectrum.html':'spectrum.html','/trap-voltages.js':'trap-voltages.js','/mrtof-voltages.js':'mrtof-voltages.js','/mrtof-voltages.css':'mrtof-voltages.css','/trap-assembly.png':'trap-assembly.png','/mrtof-electrodes.png':'mrtof-electrodes.png','/mrtof-hv-panel.png':'mrtof-hv-panel.png','/durations.js':'durations.js','/readback.js':'readback.js','/timing-plot.js':'timing-plot.js','/timing-table.js':'timing-table.js','/vendor/plotly/plotly-basic.min.js':'vendor/plotly/plotly-basic.min.js','/calculator.js':'calculator.js','/app.js':'app.js','/style.css':'style.css','/seed.json':'seed.json','/acquisition-png.js':'acquisition-png.js','/acquisition-panel.js':'acquisition-panel.js','/mcs-spectrum.js':'mcs-spectrum.js','/mcs-fit-ui.js':'mcs-fit-ui.js','/device-preferences.js':'device-preferences.js','/acquisition.js':'acquisition.js','/acquisition-numbers.js':'acquisition-numbers.js','/nubase_4.mas20.txt':'nubase_4.mas20.txt'};
+    const files={'/steerer.png':'steerer.png','/transfer-section.js':'transfer-section.js','/transfer-section.css':'transfer-section.css','/plotly-layout-scale.js':'plotly-layout-scale.js','/desktop-layout.css':'desktop-layout.css','/desktop-layout.js':'desktop-layout.js','/layout-coordinates.js':'layout-coordinates.js','/scan-viewer.html':'scan-viewer.html','/scan-viewer.js':'scan-viewer.js','/roi-rates.html':'roi-rates.html','/roi-rates.js':'roi-rates.js','/':'index.html','/afg-status.js':'afg-status.js','/rate-meter.html':'rate-meter.html','/spectrum.html':'spectrum.html','/trap-voltages.js':'trap-voltages.js','/mrtof-voltages.js':'mrtof-voltages.js','/mrtof-voltages.css':'mrtof-voltages.css','/trap-assembly.png':'trap-assembly.png','/mrtof-electrodes.png':'mrtof-electrodes.png','/mrtof-hv-panel.png':'mrtof-hv-panel.png','/durations.js':'durations.js','/readback.js':'readback.js','/timing-plot.js':'timing-plot.js','/timing-table.js':'timing-table.js','/vendor/plotly/plotly-basic.min.js':'vendor/plotly/plotly-basic.min.js','/calculator.js':'calculator.js','/app.js':'app.js','/style.css':'style.css','/seed.json':'seed.json','/acquisition-png.js':'acquisition-png.js','/acquisition-panel.js':'acquisition-panel.js','/mcs-spectrum.js':'mcs-spectrum.js','/mcs-fit-ui.js':'mcs-fit-ui.js','/device-preferences.js':'device-preferences.js','/acquisition.js':'acquisition.js','/acquisition-numbers.js':'acquisition-numbers.js','/nubase_4.mas20.txt':'nubase_4.mas20.txt'};
     if(!files[req.url])return reply(404,{error:'Not found'});
     const data=await readFile(new URL('./public/'+files[req.url],import.meta.url));res.writeHead(200,{'Content-Type':req.url.endsWith('.js')?'text/javascript':req.url.endsWith('.css')?'text/css':req.url.endsWith('.json')?'application/json':req.url.endsWith('.png')?'image/png':req.url.endsWith('.txt')?'text/plain; charset=utf-8':'text/html','Content-Security-Policy':"default-src 'self'; img-src 'self' data: blob:; style-src 'self'; style-src-elem 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",'Cache-Control':'no-store'});return res.end(data);
    }
    const presetPath=req.url?.replace(/\/(load|delete)$/, '');
    const presetStore=presetRoutes.get(presetPath);
-   if(req.method!=='POST'||(!presetStore&&!['/api/scan/start','/api/scan/stop','/api/acquisition/default','/api/mcs/spectrum','/api/mcs/fit','/api/mcs/header-preview','/api/mcs/state','/api/mcs/start','/api/mcs/stop','/api/mcs/plot-png','/api/data-server-mount','/api/connect-nas','/api/afg/read','/api/afg/phase','/api/trap-dac/read','/api/trap-dac/write','/api/trap-dac/write-all','/api/trap-dac-connections','/api/device-preferences','/api/timing-reference','/api/hv/calibration','/api/hv/write','/api/hv/read','/api/stage','/api/read','/api/activate','/api/calculate','/api/timing-preview','/api/save','/api/timing-default','/api/rf-wait'].includes(req.url)))return reply(404,{error:'Not found'});
+   if(req.method!=='POST'||(!presetStore&&!['/api/scan/start','/api/scan/stop','/api/acquisition/default','/api/mcs/spectrum','/api/mcs/fit','/api/mcs/header-preview','/api/mcs/state','/api/mcs/start','/api/mcs/stop','/api/mcs/plot-png','/api/data-server-mount','/api/connect-nas','/api/afg/read','/api/afg/phase','/api/trap-dac/read','/api/trap-dac/write','/api/trap-dac/write-all','/api/trap-dac-connections','/api/device-preferences','/api/timing-reference','/api/hv/nhr-read','/api/hv/calibration','/api/hv/write','/api/hv/read','/api/stage','/api/read','/api/activate','/api/calculate','/api/timing-preview','/api/save','/api/timing-default','/api/rf-wait'].includes(req.url)))return reply(404,{error:'Not found'});
    if(req.headers['x-mrtof-token']!==token||!req.headers['content-type']?.startsWith('application/json'))return reply(403,{error:'Invalid session token or content type. Refresh this page if the server was restarted.'});
    const requestLimit=['/api/mcs/plot-png','/api/mcs/start'].includes(req.url)?12*1024*1024:20000;
    let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>requestLimit)throw Error('Request too large');}const b=JSON.parse(raw);
@@ -810,7 +846,7 @@ export function createApp({live=false,scanDevices,scanOptions,afgReader=readAfg,
     }finally{busy=false;}
    }
    if(req.url==='/api/device-preferences'){
-    if(trapDacWriteInFlight)return reply(409,{error:'Wait for the trap DAC write before changing device preferences.'});
+    if(trapDacWriteInFlight||hvWrite)return reply(409,{error:'Wait for the voltage write before changing device preferences.'});
     if(b?.importBrowserSettings===true&&settings.devicePreferences){
      return reply(200,{devicePreferences:settings.devicePreferences});
     }
@@ -818,7 +854,7 @@ export function createApp({live=false,scanDevices,scanOptions,afgReader=readAfg,
     let submitted;
     if(versionOnly){
      const {field,value,confirmed}=b.versionChange??{};
-     if(confirmed!==true||!Object.hasOwn(deviceVersions,field)||field==='temperatureMonitorVersion'||
+     if(confirmed!==true||!Object.hasOwn(deviceVersions,field)||field==='temperatureMonitorVersion'||field==='mrtofHvVersion'||
       typeof value!=='string'||!value.trim()||!deviceVersions[field].includes(value.trim()))
       return reply(400,{error:'A supported device version and explicit confirmation are required.'});
      submitted={[field]:value};
@@ -845,7 +881,7 @@ export function createApp({live=false,scanDevices,scanOptions,afgReader=readAfg,
      await persistSettings({...settings,devicePreferences,afgChannelBase:1});
      for(const key of controlUpdates.keys()){
       if((key.startsWith('trap:')&&(old?.dacIP!==devicePreferences.dacIP||old?.dacPort!==devicePreferences.dacPort))||
-       (key.startsWith('hv:')&&(old?.mrtofHvIP!==devicePreferences.mrtofHvIP||old?.mrtofHvPort!==devicePreferences.mrtofHvPort)))controlUpdates.delete(key);
+       (key.startsWith('hv:')&&(old?.mrtofHvIP!==devicePreferences.mrtofHvIP||old?.mrtofHvPort!==devicePreferences.mrtofHvPort||old?.mrtofHvVersion!==devicePreferences.mrtofHvVersion)))controlUpdates.delete(key);
      }
      publish('preferences',devicePreferences);
      if(live&&server.listening&&afgConfiguration(old)!==afgConfiguration(devicePreferences)){
@@ -856,6 +892,19 @@ export function createApp({live=false,scanDevices,scanOptions,afgReader=readAfg,
      return reply(200,{devicePreferences});
     }finally{busy=false;}
    }
+   if(req.url==='/api/hv/nhr-read'){
+    const source=settings.devicePreferences?.hvSources?.find(s=>s.id===b?.source?.id);
+    if(!source?.ip||source.version!=='Iseg NHR'||Object.keys(source).some(k=>source[k]!==b.source[k]))
+     return reply(400,{error:'Save the NHR source with its IP address before reading.'});
+    if(!live)return reply(409,{error:'Simulation mode. No NHR hardware read.'});
+    if(busy||hvWrite)return reply(409,{error:'A device operation is in progress.'});
+    busy=true;
+    try{return reply(200,await nhrReader(config({ip:source.ip,port:Number(source.port)||5002})));}
+    catch(error){return reply(502,{error:'NHR read failed: '+error.message});}
+    finally{busy=false;}
+   }
+   if(req.url.startsWith('/api/hv/')&&settings.devicePreferences?.mrtofHvVersion==='Iseg NHR')
+    return reply(409,{error:'Iseg NHR has no electrode mapping yet. Use Read NHR in Preferences.'});
    if(req.url==='/api/hv/calibration'){
     if(!live)return reply(200,{mode:'simulation'});
     const {ip}=config({ip:b.ip,port:80});

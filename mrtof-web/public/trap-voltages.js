@@ -342,7 +342,7 @@ export function shiftTrapVoltageText(text, offset) {
 export function validateTrapVoltages(voltages, fieldIds = trapVoltageFieldIds) {
   if (!voltages || typeof voltages !== 'object' || Array.isArray(voltages) ||
       Object.keys(voltages).length !== fieldIds.length) {
-    throw new Error(fieldIds === trapVoltageFieldIds ? 'The preset must contain exactly the trap voltage fields.' : 'The preset must contain exactly the MRTOF voltage fields.');
+    throw new Error(fieldIds === trapVoltageFieldIds ? 'The preset must contain exactly the trap voltage fields.' : 'The preset must contain exactly the voltage fields for this panel.');
   }
   return Object.fromEntries(fieldIds.map(id => {
     if (!Object.hasOwn(voltages, id)) throw new Error('Missing voltage field: ' + id);
@@ -427,7 +427,7 @@ export function initializeVoltagePresets(panel, {
   route = 'trap-presets',
   fields = new Map([...panel.querySelectorAll('.trap-voltage-grid input[type="text"]')].map(input => [input.id, input])),
   fieldIds = prefix === 'trap' ? trapVoltageFieldIds : [...fields.keys()],
-  onLoad = () => panel.dispatchEvent(new Event('trap-voltage-values-replaced')),
+  onLoad = () => prefix === 'trap' && panel.dispatchEvent(new Event('trap-voltage-values-replaced')),
 } = {}) {
   const presetRequest = (path, body) => trapRequest(route + path, body);
   const $ = id => panel.querySelector('#' + prefix + id);

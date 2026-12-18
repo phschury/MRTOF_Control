@@ -5,7 +5,7 @@ import {mkdir,mkdtemp,readFile,realpath,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {createApp} from '../server.js';
-import {createDeviceVersionController} from '../public/device-preferences.js';
+import {createDeviceVersionController,stepSourcePort} from '../public/device-preferences.js';
 import {coveringMount,parseLinuxMountInfo} from '../data-server-storage.js';
 import {calculateAcquisition} from '../public/acquisition.js';
 import {acquisitionNickname,nextRunFromMcsFilename,stepAcquisitionNumber} from '../public/acquisition-numbers.js';
@@ -36,19 +36,19 @@ async function client(settingsFile,options={}){
  return request;
 }
 
-test('Preferences displays the six devices with requested enabled and disabled versions',async()=>{
+test('Preferences separates HV sources from the five universal devices with requested enabled and disabled versions',async()=>{
  const html=await readFile(new URL('../public/index.html',import.meta.url),'utf8');
  const table=html.match(/<table class="device-fields">([\s\S]*?)<\/table>/)[1];
  assert.deepEqual([...table.matchAll(/<th scope="col">(.*?)<\/th>/g)].map(m=>m[1]),['Device','IP','Port','Version']);
  assert.deepEqual([...table.matchAll(/<th scope="row">(.*?)<\/th>/g)].map(m=>m[1]),
-  ['FPGA','MRTOF HV','16-ch DAC','Steerer','MCS','Temperature Monitor']);
+  ['FPGA','16-ch DAC','Steerer','MCS','Temperature Monitor']);
  function versions(id){
-  const content=table.match(new RegExp('<select id="'+id+'"[^>]*>(.*?)</select>'))[1];
+  const content=html.match(new RegExp('<select id="'+id+'"[^>]*>(.*?)</select>'))[1];
   return [...content.matchAll(/<option value="([^"]*)"([^>]*)>[^<]*<\/option>/g)]
    .map(m=>[m[1],!m[2].includes('disabled')]);
  }
  assert.deepEqual(versions('fpgaVersion'),[['Wada',true],['Pico',false]]);
- assert.deepEqual(versions('mrtofHvVersion'),[['Schury V1',true],['Schury V2',false],['Iseg',false]]);
+ assert.deepEqual(versions('mrtofHvVersion'),[['Schury V1',true],['Schury V2',false],['Iseg NHR',true],['Iseg ...',false]]);
  for(const id of ['dacVersion','steererVersion'])
   assert.deepEqual(versions(id),[['',false],['100V',true],['140V',true],['200V',true],['350V',true]]);
  assert.deepEqual(versions('mcsVersion'),[['MCS6',true],['MCS8',false]]);
@@ -462,5 +462,50 @@ test('phase API targets saved flat channel only and rejects stale, invalid and s
   const result=await request(path,{configuration,phaseDeg:0,ip:'192.0.2.99',channel:1});
   assert.equal(result.body.readings.flat.phaseDeg,0);
   assert.deepEqual(calls,[{target:{ip:prefs.flatAfgIP,model:prefs.flatAfgModel,channel:2},phaseDeg:0}]);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('HV port stepping respects caret and TCP limits',()=>{
+ assert.deepEqual(stepSourcePort('5001',2,1),{value:'5101',caret:2});
+ assert.equal(stepSourcePort('65535',5,1).value,'65535');
+ assert.equal(stepSourcePort('1',1,-1).value,'1');
+});
+
+test('HV source identity survives rename, restart and removal without redirecting the crate',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'hv-source-'));
+ const file=join(dir,'settings.json');
+ try{
+  let request=await client(file);
+  const save=hvSources=>request('/api/device-preferences',{devicePreferences:{...legacy,hvSources}});
+  const main={id:'mrtof',name:'Mirrors',ip:legacy.mrtofHvIP,port:'',version:'Schury V1'};
+  const other={...main,id:'second',name:'PDT',ip:'192.0.2.22',port:'5001'};
+  assert.equal((await save([main,other])).status,200);
+  request=await client(file);
+  const prefs=(await request('/api/session')).body.devicePreferences;
+  assert.deepEqual(prefs.hvSources,[main,other]);
+  assert.equal(prefs.mrtofHvIP,main.ip);
+  for(const invalid of [{name:'mirrors'},{id:'mrtof'},{version:'Iseg'},{port:'65536'},{ip:'invalid'}])
+   assert.equal((await save([main,{...other,...invalid}])).status,400);
+  assert.equal((await save([other])).body.devicePreferences.mrtofHvIP,'');
+  assert.equal((await save([])).status,400);
+  assert.deepEqual((await (await client(file))('/api/session')).body.devicePreferences.hvSources,[other]);
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('NHR reads use the saved bridge and block Schury operations',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'hv-nhr-'));
+ const calls=[];
+ try{
+  const request=await client(join(dir,'settings.json'),{live:true,nhrReader:async target=>{
+   calls.push(target);
+   return {identity:'iseg,NR4260r',volts:[1,2,3,4]};
+  }});
+  const source={id:'mrtof',name:'Bridge',ip:'127.0.0.1',port:'',version:'Iseg NHR'};
+  const saved=await request('/api/device-preferences',{devicePreferences:{...legacy,hvSources:[source]}});
+  assert.equal(saved.body.devicePreferences.mrtofHvVersion,'Iseg NHR');
+  for(const path of ['calibration','read','write'])assert.equal((await request('/api/hv/'+path,{})).status,409);
+  assert.equal((await request('/api/hv/nhr-read',{source:{...source,port:'5001'}})).status,400);
+  assert.equal((await request('/api/hv/nhr-read',{source})).status,200);
+  assert.deepEqual(calls,[{ip:source.ip,port:5002}]);
  }finally{await rm(dir,{recursive:true,force:true});}
 });

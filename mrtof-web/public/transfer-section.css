@@ -1,0 +1,20 @@
+.transfer-heading{display:flex;align-items:center;justify-content:space-between;gap:20px}
+.transfer-diagram{position:relative;width:100%;aspect-ratio:1040/570;background:white;color:#111;overflow:hidden;border-radius:6px}
+.transfer-hardware{position:absolute;inset:0;width:100%;height:100%}
+/* The annuli and tube share y=329 in the 570-unit SVG.
+   Offset each PNG for the asymmetric margins around its electrodes. */
+.transfer-trap,.transfer-steerer{position:absolute;top:calc(100% * 329 / 570)}
+.transfer-trap{width:44%;left:-10%;transform:translateY(-51.5%) rotate(-90deg)}
+.transfer-steerer{left:25%;width:33%;height:38%;object-fit:contain;transform:translateY(-53.5%)}
+.transfer-field{position:absolute;width:7%;display:flex;flex-direction:column;text-align:center;gap:3px;font-size:clamp(12px,1.2vw,20px)}
+.transfer-field input{width:100%;min-width:0;box-sizing:border-box;text-align:center;padding:2px;border:1px solid #333;border-radius:0;background:#fff;color:#111}
+.transfer-field output{display:block;min-height:1.3em;font-size:.85em}
+.transfer-scan{padding:20px 0}
+
+#transferScanPlot{width:100%;height:320px}
+
+#transferSourceForm table { width: 100%; border-spacing: 0 .45rem; text-align: left; }
+#transferSourceForm th { white-space: nowrap; padding-right: 1rem; }
+#transferSourceForm td { padding-right: .6rem; }
+#transferSourceForm td:last-child { width: 7rem; padding-right: 0; }
+#transferSourceForm input { width: 100%; min-width: 0; box-sizing: border-box; padding: .4rem; }

@@ -1681,13 +1681,16 @@ test('KEK voltage Enter API sends one signed write and reads back the same chann
  }
 });
 
-test('MRTOF presets persist all crate fields separately and load without writing voltages',async()=>{
+for (const panel of ['mrtof','transfer']) test(panel+' presets persist separately and load without writing voltages',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'mrtof-hv-presets-'));
  const settingsFile=join(dir,'settings.json');
  const trapPresetsFile=join(dir,'trap-presets.json');
  const mrtofPresetsFile=join(dir,'mrtof-presets.json');
- const fields=['injOpen','inj0','inj1','inj2','drift','lens','ej6','ej5','ej4','ej3','ej2','ej1','ej0','ejOpen','spare1','spare2'];
- const voltages=Object.fromEntries(fields.map((name,index)=>[name,index===0?-1460.0022:index===15?null:0]));
+ const transferPresetsFile=join(dir,'transfer-presets.json');
+ const fields=panel==='transfer'
+  ? ['eject-negative','eject-positive','h1','v1','h2','v2','accel-1','accel-2','accel-3','pdt-low','pdt-high']
+  : ['injOpen','inj0','inj1','inj2','drift','lens','ej6','ej5','ej4','ej3','ej2','ej1','ej0','ejOpen','spare1','spare2'];
+ const voltages=Object.fromEntries(fields.map((name,index)=>[name,index===0?-1460.0022:index===fields.length-1?null:0]));
  const preset={name:'Reference',description:'MRTOF reference voltages',voltages};
  async function request(server,method,url,body,token){
   const result={};
@@ -1700,11 +1703,11 @@ test('MRTOF presets persist all crate fields separately and load without writing
   });
   return result;
  }
- const newApp=()=>createApp({live:true,settingsFile,trapPresetsFile,mrtofPresetsFile});
+ const newApp=()=>createApp({live:true,settingsFile,trapPresetsFile,mrtofPresetsFile,transferPresetsFile});
  try{
   let server=newApp();
   let {body:{token}}=await request(server,'GET','/api/session');
-  const api=(method,path,body)=>request(server,method,'/api/mrtof-presets'+path,body,token);
+  const api=(method,path,body)=>request(server,method,'/api/'+panel+'-presets'+path,body,token);
   assert.equal((await api('POST','',{...preset,voltages:{...voltages,unknown:1}})).status,400);
   const saved=await api('POST','',preset);
   assert.equal(saved.status,201);

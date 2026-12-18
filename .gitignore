@@ -12,4 +12,7 @@ node_modules/
 /mrtof-web/mrtof-presets.json
 /mrtof-web/mrtof-presets.json.*.tmp
 
+/mrtof-web/transfer-presets.json
+/mrtof-web/transfer-presets.json.*.tmp
+
 /mrtof-web/build/
