@@ -1746,4 +1746,5 @@ body {
   font-size: 0.82rem;
   overflow-wrap: anywhere;
 }
-#viewerFiles button { margin-left: 0.4rem; padding: 0.25rem 0.5rem; }
+#viewerFiles .scan-hidden { color: #64748b; background: #f8fafc; }
+#viewerFiles button { min-width: 2rem; font-weight: bold; margin-left: 0.4rem; padding: 0.25rem 0.5rem; }

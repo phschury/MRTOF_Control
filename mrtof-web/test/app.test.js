@@ -112,6 +112,9 @@ test('scan ToF shifts use the first center or centroid in ns and preserve gaps',
 });
 
 test('scan plot labels both axes and only shows a defined scan range',()=>{
+ const single=scanPlotLayout('Rate','None','flat-cool-f4','V',-5,0);
+ assert.equal('yaxis2' in single,false);
+ assert.equal(single.yaxis.visible,true);
  const layout=scanPlotLayout('Rate','FWHM','flat-cool-f4','V',-5,0);
  assert.deepEqual(layout.xaxis.range,[-5,0]);
  assert.equal(layout.xaxis.title.text,'F4 Cool [V]');

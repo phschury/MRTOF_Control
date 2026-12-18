@@ -64,3 +64,14 @@ test('overlay keys distinguish files by line pattern and marker together',()=>{
  assert.deepEqual(styles.slice(0,3).map(s=>[s.symbol,s.dash]),
   [['circle','solid'],['square','dash'],['diamond','dot']]);
 });
+
+test('hiding the first file preserves the comparison range and ToF reference',()=>{
+ const scans=[first,second].map((row,id)=>({...parseScanFile(header+'\n'+row),id,hidden:false}));
+ const before=scanComparison(scans);
+ scans[0].hidden=true;
+ const after=scanComparison(scans);
+ assert.equal(after.id,before.id);
+ assert.deepEqual([after.lower,after.upper],[-1,0]);
+ assert.equal(after.scans.length,2);
+ assert.deepEqual(scanTofShift(after.scans[1].rows,after.rows[0]).y,[125]);
+});

@@ -99,8 +99,11 @@ function startViewer() {
 
   function show(state, title) {
     const count = state.rows?.length ?? 0;
-    plot.hidden = !count && !state.running;
-    byId('viewerEmpty').hidden = !plot.hidden;
+    const allHidden = state.scans?.every(scan => scan.hidden);
+    plot.hidden = allHidden || (!count && !state.running);
+    const empty = byId('viewerEmpty');
+    empty.hidden = !plot.hidden;
+    empty.textContent = allHidden ? 'All scans hidden. Click × beside a file to show it.' : 'Open a scan file or drop one here.';
     source.textContent = [title, state.mode, state.label, state.tag,
       count + (count === 1 ? ' point' : ' points')].filter(Boolean).join(' · ');
     chart.setProgress(state);
@@ -123,30 +126,42 @@ function startViewer() {
     events.onerror = () => { if (follow.disabled) source.textContent = 'Reconnecting to the scan server…'; };
   }
 
+  const right = byId('scanRight');
+  function updateComparisonLabel() {
+    if (scans.length < 2) return;
+    source.textContent = scans[0].label + ' · Green: left axis' +
+      (right.value === 'None' ? '' : ' · Orange: right axis') + ' · ToF reference: #1';
+  }
+  right.addEventListener('change', updateComparisonLabel);
+
   function displayFiles() {
     events.close();
     follow.disabled = false;
-    const comparison = scanComparison(scans);
-    show(comparison, scans[0].name);
-    if (scans.length > 1) {
-      source.textContent = comparison.label + ' · Green: left axis · Orange: right axis · ToF reference: #1';
+    function redraw() {
+      show(scanComparison(scans), scans.length === 1 ? 'Saved scan' : scans[0].name);
+      updateComparisonLabel();
     }
+    redraw();
     files.replaceChildren(...scans.map((scan, index) => {
       const item = document.createElement('span');
-      if (scans.length > 1) item.append(styleSample(scan.style));
-      const remove = document.createElement('button');
-      remove.textContent = '×';
-      remove.title = 'Remove ' + scan.name;
-      remove.setAttribute('aria-label', remove.title);
-      remove.onclick = () => {
-        scans = scans.filter(other => other !== scan);
-        error.hidden = true;
-        if (scans.length) displayFiles();
-        else followCurrent();
+      item.append(styleSample(scan.style));
+      const toggle = document.createElement('button');
+      toggle.setAttribute('aria-label', 'Show scan #' + (index + 1) + ' ' + scan.name);
+      function updateToggle() {
+        toggle.textContent = scan.hidden ? '×' : '○';
+        toggle.title = (scan.hidden ? 'Show ' : 'Hide ') + scan.name;
+        toggle.setAttribute('aria-pressed', String(!scan.hidden));
+        item.classList.toggle('scan-hidden', scan.hidden);
+      }
+      updateToggle();
+      toggle.onclick = () => {
+        scan.hidden = !scan.hidden;
+        updateToggle();
+        redraw();
       };
-      const label = scans.length === 1 ? 'Remove file' :
+      const label = scans.length === 1 ? scan.name :
         ['#' + (index + 1), scan.name, scan.mode, scan.tag, scan.rows.length + ' pts'].join(' · ');
-      item.append(label, remove);
+      item.append(label, toggle);
       return item;
     }));
   }
@@ -162,10 +177,7 @@ function startViewer() {
           const state = parseScanFile(await file.text());
           if (id !== revision) return;
           if (scans.length) scanComparison([scans[0], state]);
-          const used = new Set(scans.map(scan => scan.slot));
-          let slot = 0;
-          while (used.has(slot)) slot++;
-          scans.push({...state, name:file.name, slot, style:scanFileStyle(slot), id:'file-' + ++nextId});
+          scans.push({...state, name:file.name, hidden:false, style:scanFileStyle(scans.length), id:'file-' + ++nextId});
           added = true;
         } catch (problem) {
           if (id !== revision) return;

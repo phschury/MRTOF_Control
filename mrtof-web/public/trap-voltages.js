@@ -1307,7 +1307,7 @@ export function scanPlotLayout(left, right, parameterId, unit, lower, upper, pos
     xaxis: {title: {text: scanCaptions.get(parameterId) + ' [' + unit + ']'}, visible: true, nticks: 5,
       showticklabels: hasRange, range: hasRange ? [lower, upper] : [0, 1]},
     yaxis: axis(left, '#14745f'),
-    yaxis2: {...axis(right, '#a95012'), overlaying: 'y', side: 'right'},
+    ...(right === 'None' ? {} : {yaxis2: {...axis(right, '#a95012'), overlaying: 'y', side: 'right'}}),
     plot_bgcolor: '#f8fafc',
     shapes: running ? [{
       type: 'line', xref: 'x', x0: position, x1: position, yref: 'paper', y0: 0, y1: 1,
@@ -1353,6 +1353,7 @@ export function initializeScanPlot(settings, parameter, endpoints) {
   const right = settings.querySelector('#scanRight');
   for (const select of [left, right]) {
     select.replaceChildren(...Object.keys(scanMetrics).map(name => new Option(name, name)));
+    if (detached && select === right) select.append(new Option('None', 'None'));
     select.value = select === left ? 'Rate' : 'FWHM';
     select.addEventListener('change', updateAxes);
   }
@@ -1367,23 +1368,23 @@ export function initializeScanPlot(settings, parameter, endpoints) {
     const layout = scanPlotLayout(left.value, right.value, active?.parameter ?? parameter.value,
       unit, lower, upper, active?.running ? active.value : null, active?.rows?.[0]?.center_us);
     plot.setAttribute('aria-label', layout.xaxis.title.text + ', left ' + layout.yaxis.title.text +
-      ', right ' + layout.yaxis2.title.text + (active?.running ? '. Current value ' + active.value :
+      (layout.yaxis2 ? ', right ' + layout.yaxis2.title.text : '') + (active?.running ? '. Current value ' + active.value :
         active?.rows?.length ? '. Completed points ' + active.rows.length : '. No scan data yet.'));
+    const axes = layout.yaxis2 ? [layout.yaxis, layout.yaxis2] : [layout.yaxis];
     const rows = active?.rows ?? [];
     if (rows.length) {
       layout.annotations = [];
-      layout.yaxis.showticklabels = layout.yaxis2.showticklabels = true;
-      layout.yaxis.automargin = layout.yaxis2.automargin = true;
+      for (const axis of axes) axis.showticklabels = axis.automargin = true;
     }
     const overlays = detached && active.scans?.length > 1;
-    const series = overlays ? active.scans : [{rows}];
-    const traces = series.flatMap(({rows, style}, index) => [left,right].map((select,i) => {
-      const color = i ? layout.yaxis2.color : layout.yaxis.color;
+    const series = (detached && active.scans) || [{rows}];
+    const traces = series.flatMap(({rows, style, hidden}, index) => axes.map(({color},i) => {
+      const select = i ? right : left;
       const key = columns[select.value];
       const {y, errors} = key === 'center_us' ? scanTofShift(rows, series[0].rows[0]) : {
         y: rows.map(row=>row[key]??null), errors: rows.map(row=>row[key+'_uncertainty']??null),
       };
-      return {type:'scatter',mode:'lines+markers',name:overlays ? '#' + (index + 1) + ' ' + select.value : select.value,yaxis:i?'y2':'y',
+      return {type:'scatter',visible:!hidden,mode:'lines+markers',name:overlays ? '#' + (index + 1) + ' ' + select.value : select.value,yaxis:i?'y2':'y',
         marker:{color, symbol:style?.symbol ?? 'circle'},
         line:{color, dash:style?.dash ?? 'solid'},
         x:rows.map(row=>row.value),y,
@@ -1392,7 +1393,7 @@ export function initializeScanPlot(settings, parameter, endpoints) {
     layout.width = plot.clientWidth;
     layout.height = plot.clientHeight;
     if (layout.height < 320) {
-      for (const axis of [layout.yaxis, layout.yaxis2]) {
+      for (const axis of axes) {
         if (axis.title.text.length > 22) axis.title.font = {size: 11};
       }
     }
@@ -1400,7 +1401,7 @@ export function initializeScanPlot(settings, parameter, endpoints) {
       layout.margin.t = 38;
       layout.uirevision = active.id;
       layout.yaxis.uirevision = active.id + left.value;
-      layout.yaxis2.uirevision = active.id + right.value;
+      if (layout.yaxis2) layout.yaxis2.uirevision = active.id + right.value;
       layout.hovermode = 'x unified';
       if (lower === upper && !active.running) {
         delete layout.xaxis.range;
